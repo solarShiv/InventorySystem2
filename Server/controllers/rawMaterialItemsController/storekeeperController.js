@@ -385,7 +385,12 @@ const getWarehouseRawMaterialList = async (req, res) => {
     // Build ONE entry per item (skip pump-head items)
     const installationData = [];
     for (const [key, sysItem] of systemItemMap) {
-      if (getPumpHead(sysItem.itemName)) continue;
+      // Hide only pump sets like "PUMP 3HP DC 30M" (head as a separate word).
+      // getPumpHead() matches substrings, which also hid HDPE pipes and items like 150MM / 30MA / 550MPA.
+      if (
+        /^PUMP\b/i.test(sysItem.itemName) &&
+        /\b(30|50|70|100)M\b/i.test(sysItem.itemName)
+      ) continue;
 
       installationData.push({
         id: sysItem._id,
