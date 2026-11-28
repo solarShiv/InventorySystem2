@@ -941,6 +941,7 @@ model PurchaseOrderReceipt {
   @@index([debitNoteId], map: "PurchaseOrderReceipt_debitNoteId_fkey")
   @@index([purchaseOrderId], map: "PurchaseOrderReceipt_purchaseOrderId_fkey")
   @@index([purchaseOrderItemId], map: "PurchaseOrderReceipt_purchaseOrderItemId_fkey")
+  @@index([receivedDate])
 }
 
 model PurchaseFollowUp {

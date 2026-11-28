@@ -587,8 +587,247 @@ const getPendingPOsForReceiving = async (req, res) => {
   }
 };
 
+// ----------- Received Items (GRN) list with PO details ----------------//
+const RECEIVED_MAX_LIMIT = 100;
+
+const toPosInt = (v, fallback) => {
+  const n = parseInt(v, 10);
+  return Number.isFinite(n) && n > 0 ? n : fallback;
+};
+const cleanStr = (v) => (typeof v === "string" && v.trim() ? v.trim() : null);
+const toNum = (d) => (d == null ? null : Number(d));
+
+// "2026-11-01" -> Date, or null if missing / invalid
+const parseDate = (v, endOfDay = false) => {
+  const s = cleanStr(v);
+  if (!s) return null;
+  const plain = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s);
+  // A plain YYYY-MM-DD is a local (server time zone) day: start of day, or end of day for "to".
+  const d = plain
+    ? new Date(+plain[1], +plain[2] - 1, +plain[3], ...(endOfDay ? [23, 59, 59, 999] : [0, 0, 0, 0]))
+    : new Date(s);
+  if (Number.isNaN(d.getTime())) return undefined;
+  // reject impossible dates like 2026-13-45 (JS would roll them over)
+  if (plain && (d.getMonth() !== +plain[2] - 1 || d.getDate() !== +plain[3])) return undefined;
+  return d;
+};
+
+/**
+ * GET /v2/store-keeper/received-items
+ *
+ * Query (all optional):
+ *  page, limit (max 100)          pagination
+ *  sortOrder = desc | asc         by receivedDate (default desc = newest first)
+ *  fromDate, toDate               receivedDate range (YYYY-MM-DD, "to" is inclusive)
+ *                                 default: fromDate = today, toDate = open (no upper limit)
+ *  poNumber, invoiceNumber, vehicleNumber, itemName, vendorName, companyName  (contains)
+ *  itemSource = mongo | mysql
+ *  poStatus                       PO status (e.g. PartiallyReceived, Received)
+ *  purchaseOrderId                exact PO
+ *  receivedBy                     user id of the receiver
+ *  damaged = true                 only receipts with damagedQty > 0
+ *
+ * Store employees only; results are always limited to the user's own warehouse.
+ */
+const getReceivedItems = async (req, res) => {
+  try {
+    const q = req.query;
+
+    const page = toPosInt(q.page, 1);
+    const limit = Math.min(toPosInt(q.limit, 20), RECEIVED_MAX_LIMIT);
+    const skip = (page - 1) * limit;
+    const sortOrder = String(q.sortOrder).toLowerCase() === "asc" ? "asc" : "desc";
+
+    // Default: fromDate = start of today, toDate open (no upper limit).
+    const startOfToday = new Date();
+    startOfToday.setHours(0, 0, 0, 0);
+    const parsedFrom = parseDate(q.fromDate); // null = not given, undefined = invalid
+    const fromDate = parsedFrom === null ? startOfToday : parsedFrom;
+    const toDate = parseDate(q.toDate, true);
+    if (fromDate === undefined || toDate === undefined) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid fromDate / toDate. Use YYYY-MM-DD.",
+      });
+    }
+
+    // Store employees only: always their own warehouse (never from the query).
+    const warehouseId = req.user?.warehouseId ? String(req.user.warehouseId) : null;
+    if (!warehouseId) {
+      return res.status(400).json({
+        success: false,
+        message: "Warehouse not assigned to user.",
+      });
+    }
+
+    // ---------- filters ----------
+    const where = {};
+    const poWhere = {};
+
+    if (fromDate || toDate) {
+      where.receivedDate = {};
+      if (fromDate) where.receivedDate.gte = fromDate;
+      if (toDate) where.receivedDate.lte = toDate;
+    }
+
+    const invoiceNumber = cleanStr(q.invoiceNumber);
+    const vehicleNumber = cleanStr(q.vehicleNumber);
+    const itemName = cleanStr(q.itemName);
+    const itemSource = cleanStr(q.itemSource);
+    const purchaseOrderId = cleanStr(q.purchaseOrderId);
+    const receivedBy = cleanStr(q.receivedBy);
+
+    if (invoiceNumber) where.invoiceNumber = { contains: invoiceNumber };
+    if (vehicleNumber) where.vehicleNumber = { contains: vehicleNumber };
+    if (itemName) where.itemName = { contains: itemName };
+    if (itemSource) where.itemSource = itemSource;
+    if (purchaseOrderId) where.purchaseOrderId = purchaseOrderId;
+    if (receivedBy) where.createdBy = receivedBy;
+    if (String(q.damaged).toLowerCase() === "true") where.damagedQty = { gt: 0 };
+
+    const poNumber = cleanStr(q.poNumber);
+    const vendorName = cleanStr(q.vendorName);
+    const companyName = cleanStr(q.companyName);
+    const poStatus = cleanStr(q.poStatus);
+
+    if (warehouseId) poWhere.warehouseId = warehouseId;
+    if (poNumber) poWhere.poNumber = { contains: poNumber };
+    if (vendorName) poWhere.vendorName = { contains: vendorName };
+    if (companyName) poWhere.companyName = { contains: companyName };
+    if (poStatus) poWhere.status = poStatus;
+    if (Object.keys(poWhere).length) where.purchaseOrder = poWhere;
+
+    // ---------- count + page in parallel ----------
+    const [total, receipts] = await Promise.all([
+      prisma.purchaseOrderReceipt.count({ where }),
+      prisma.purchaseOrderReceipt.findMany({
+        where,
+        skip,
+        take: limit,
+        orderBy: [{ receivedDate: sortOrder }, { id: sortOrder }],
+        select: {
+          id: true,
+          itemId: true,
+          itemSource: true,
+          itemName: true,
+          receivedQty: true,
+          goodQty: true,
+          damagedQty: true,
+          receivedDate: true,
+          remarks: true,
+          invoiceNumber: true,
+          vehicleNumber: true,
+          purchaseOrderId: true,
+          user: { select: { id: true, name: true } },
+          purchaseOrderItem: {
+            select: {
+              id: true,
+              unit: true,
+              rate: true,
+              gstRate: true,
+              quantity: true,
+              receivedQty: true,
+              hsnCode: true,
+              modelNumber: true,
+            },
+          },
+          purchaseOrder: {
+            select: {
+              id: true,
+              poNumber: true,
+              poDate: true,
+              status: true,
+              companyId: true,
+              companyName: true,
+              vendorId: true,
+              vendorName: true,
+              warehouseId: true,
+              warehouseName: true,
+              currency: true,
+              expectedDeliveryDate: true,
+            },
+          },
+        },
+      }),
+    ]);
+
+    // ---------- bill file per (PO, invoice) for this page ----------
+    const poIds = [...new Set(receipts.map((r) => r.purchaseOrderId).filter(Boolean))];
+    const bills = poIds.length
+      ? await prisma.purchaseOrderBill.findMany({
+          where: { purchaseOrderId: { in: poIds } },
+          orderBy: { createdAt: "desc" },
+          select: { purchaseOrderId: true, invoiceNumber: true, fileUrl: true },
+        })
+      : [];
+    const billUrl = new Map();
+    for (const b of bills) {
+      const key = `${b.purchaseOrderId}|${b.invoiceNumber || ""}`;
+      if (!billUrl.has(key)) billUrl.set(key, b.fileUrl); // latest first
+    }
+
+    const data = receipts.map((r) => {
+      const poItem = r.purchaseOrderItem;
+      const orderedQty = toNum(poItem?.quantity);
+      const totalReceivedQty = toNum(poItem?.receivedQty);
+      return {
+        id: r.id,
+        receivedDate: r.receivedDate,
+        invoiceNumber: r.invoiceNumber,
+        vehicleNumber: r.vehicleNumber,
+        billFileUrl: billUrl.get(`${r.purchaseOrderId}|${r.invoiceNumber || ""}`) || null,
+        remarks: r.remarks,
+        receivedBy: r.user ? { id: r.user.id, name: r.user.name } : null,
+
+        item: {
+          itemId: r.itemId,
+          itemSource: r.itemSource,
+          itemName: r.itemName,
+          unit: poItem?.unit ?? null,
+          hsnCode: poItem?.hsnCode ?? null,
+          modelNumber: poItem?.modelNumber ?? null,
+          rate: toNum(poItem?.rate),
+          gstRate: toNum(poItem?.gstRate),
+          receivedQty: toNum(r.receivedQty),
+          goodQty: toNum(r.goodQty),
+          damagedQty: toNum(r.damagedQty),
+          orderedQty,
+          totalReceivedQty, // across all receipts of this PO line
+          pendingQty:
+            orderedQty != null
+              ? Math.max(orderedQty - (totalReceivedQty || 0), 0)
+              : null,
+        },
+
+        purchaseOrder: r.purchaseOrder,
+      };
+    });
+
+    return res.status(200).json({
+      success: true,
+      message: "Received items fetched successfully",
+      data,
+      pagination: {
+        total,
+        page,
+        limit,
+        totalPages: Math.ceil(total / limit),
+      },
+    });
+  } catch (err) {
+    console.error("Error fetching received items:", err);
+    if (err?.name === "PrismaClientValidationError") {
+      return res.status(400).json({ success: false, message: "Invalid filter value." });
+    }
+    return res.status(500).json({
+      success: false,
+      message: err.message || "Internal Server Error",
+    });
+  }
+};
 
 module.exports = {
   purchaseOrderReceivingBill,
-  getPendingPOsForReceiving
+  getPendingPOsForReceiving,
+  getReceivedItems,
 };
