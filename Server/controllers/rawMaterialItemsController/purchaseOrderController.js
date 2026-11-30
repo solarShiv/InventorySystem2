@@ -6913,7 +6913,7 @@ const getPODashboard2 = async (req, res) => {
 };
 
 const VENDOR_AUTHORIZATION_STATUSES = ["White", "Gray", "Red", "Black"];
-const VENDOR_BUY_ITEM_CATEGORIES = ["Long", "Float"];
+const VENDOR_BUY_ITEM_CATEGORIES = ["Long", "Flat"];
 const VENDOR_CATEGORIES = ["Manufacture", "Trader"];
 
 // Returns an error message if any vendor enum field has an invalid value
