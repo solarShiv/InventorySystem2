@@ -4220,6 +4220,7 @@ const getPOsForAdminApproval = async (req, res) => {
           vendorId: true,
           vendorName: true,
           currency: true,
+          subTotal:true,
           gstType: true,
           totalGST: true,
           otherCharges: true,
@@ -4278,6 +4279,7 @@ const getPOsForAdminApproval = async (req, res) => {
         (sum, charges) => sum + Number(charges.amount),
         0,
       ),
+      subTotal:po.subTotal ? po.subTotal.toFixed(2) : "N/A",
       totalGST: po.totalGST ? po.totalGST.toFixed(2) : "N/A",
       grandTotal:
         po.currency === "INR" ? po.grandTotal.toFixed(2) : po.foreignGrandTotal,
