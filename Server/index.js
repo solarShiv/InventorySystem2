@@ -37,6 +37,9 @@ const prePoRouter = require('./routes/rawMaterialItemsRoutes/prePoRouter');
 // by shiv IT
 const vendorRouter= require("./routes/rawMaterialItemsRoutes/vendorRouter");
 const v2Router = require("./routes/v2/index.router");
+const contractorRouter = require("./routes/contractor/contractor.router");
+const equipmentRouter = require("./routes/contractor/equipment.router");
+const directItemIssueApprovalRouter = require("./routes/contractor/directItemIssueApproval.router");
 // Load environment variables
 const MONGODB_URL = process.env.MONGODB_URL;
 const PORT = process.env.PORT || 8001;
@@ -134,6 +137,9 @@ require("./helpers/cron/stockShortageCron");
 app.use('/pre-po', prePoRouter);
 app.use("/vendor", vendorRouter);
 app.use("/v2", v2Router);
+app.use("/contractor", contractorRouter);
+app.use("/equipment", equipmentRouter);
+app.use("/direct-item-issue-approval", directItemIssueApprovalRouter);
 app.use("/temp", tempRouter);
 
 

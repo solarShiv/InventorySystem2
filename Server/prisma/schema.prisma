@@ -61,71 +61,77 @@ model PrePoItems {
 // ------------------------------------
 
 model User {
-  id                         String                       @id @default(uuid())
-  name                       String?
-  email                      String?                      @unique
-  contact                    String?
-  password                   String?
-  roleId                     String?
-  block                      String?
-  district                   String?
-  state                      String?
-  isActive                   Boolean?
-  refreshToken               String?
-  createdAt                  DateTime                     @default(now())
-  updatedAt                  DateTime                     @default(now()) @updatedAt
-  warehouseId                String?
-  allotedCompany             Json?
-  BankDetail                 BankDetail[]
-  Company                    Company[]
-  damagedStocksCreated       DamagedStock[]               @relation("Damaged_Stock_CreatedBy")
-  damagedStocksUpdated       DamagedStock[]               @relation("Damaged_Stock_UpdatedBy")
-  debitNotes                 DebitNote[]
-  issuedItemsByUser          DirectItemIssue[]            @relation("IssuedByUser")
-  issuedItemsToUser          DirectItemIssue[]            @relation("IssuedToUser")
-  updatedByUser_DirectIssue  DirectItemIssue[]            @relation("UpdatedByUser_DirectIssue")
-  assembleStockReceives      Disassemble_Reusable_Items[] @relation("AssembleEmployee")
-  disassembleTasks           Disassemble_Reusable_Items[] @relation("DisassembleEmployee")
-  infraItemsCreated          InfraMaterial[]              @relation("InfraItemCreatedByUser")
-  infraItemsUpdated          InfraMaterial[]              @relation("InfroItemUpdatedByUser")
-  updatedItems               ItemRawMaterial[]            @relation("UserUpdates")
-  approvedItemRequests       ItemRequestData[]            @relation("ApprovedByUser")
-  declinedItemRequests       ItemRequestData[]            @relation("DeclinedByUser")
-  requestedItemRequests      ItemRequestData[]            @relation("RequestedByUser")
-  updatedItemRequests        ItemRequestData[]            @relation("UpdatedByUser")
-  itemUsage                  ItemUsage[]
-  adminApprovedPayments      Payment[]                    @relation("approvedBy_Admin")
-  paymentsCreated            Payment[]                    @relation("paymentCreatedBy")
-  docApprovedPayments        Payment[]                    @relation("doc_ApprovedBy")
-  paymentRejectedBy          Payment[]                    @relation("payment_RejectedBy")
-  paymentsRequested          Payment[]                    @relation("payment_RequestedBy")
-  paymentTransferred         Payment[]                    @relation("payment_TransferredBy")
-  productionLogs             ProductionLog[]
-  followUpCreatedBy          PurchaseFollowUp[]           @relation("followUp_CreatedBy")
-  followUpUpdatedBy          PurchaseFollowUp[]           @relation("followUp_UpdatedBy")
-  PurchaseOrder              PurchaseOrder[]
-  PurchaseOrderReceipt       PurchaseOrderReceipt[]
-  rawMaterialCreated         RawMaterial[]                @relation("ItemCreatedByUser")
-  rawMaterialUpdated         RawMaterial[]                @relation("ItemUpdatedByUser")
-  services                   ServiceRecord[]
-  createdServiceProcess      Service_Process_Record[]     @relation("CreatedByUser")
-  updatedServiceProcess      Service_Process_Record[]     @relation("UpdatedByUser")
-  stageActivity              StageActivity[]
-  stocks                     StockMovement[]
-  stockMovementBatch         StockMovementBatch[]
-  termsCreatedBy             Terms_Conditions[]           @relation("TermsCreatedBy")
-  termsUpdatedBy             Terms_Conditions[]           @relation("TermsUpdatedBy")
-  toolsCreatedBy             ToolsEquipments[]            @relation("ToolsCreatedByUser")
-  toolsUpdatedBy             ToolsEquipments[]            @relation("ToolsUpdatedByUser")
-  role                       Role?                        @relation(fields: [roleId], references: [id])
-  userItemStock              UserItemStock[]
-  Vendor                     Vendor[]
-  invoiceCreated             VendorInvoices[]             @relation("invoice_CreatedBy")
-  invoiceUpdated             VendorInvoices[]             @relation("invoice_UpdatedBy")
-  prePO_Created              PrePo[]                      @relation("PrePO_CreatedByUser")
-  prePO_Updated              PrePo[]                      @relation("PrePO_UpdatedByUser")
-  materialReturnedAsEmployee MaterialReturn[]             @relation("MaterialReturn_Employee")
-  materialReturnedProcessed  MaterialReturn[]             @relation("MaterialReturn_Storekeeper")
+  id                                         String                            @id @default(uuid())
+  name                                       String?
+  email                                      String?                           @unique
+  contact                                    String?
+  password                                   String?
+  roleId                                     String?
+  block                                      String?
+  district                                   String?
+  state                                      String?
+  isActive                                   Boolean?
+  refreshToken                               String?
+  createdAt                                  DateTime                          @default(now())
+  updatedAt                                  DateTime                          @default(now()) @updatedAt
+  warehouseId                                String?
+  allotedCompany                             Json?
+  BankDetail                                 BankDetail[]
+  Company                                    Company[]
+  damagedStocksCreated                       DamagedStock[]                    @relation("Damaged_Stock_CreatedBy")
+  damagedStocksUpdated                       DamagedStock[]                    @relation("Damaged_Stock_UpdatedBy")
+  debitNotes                                 DebitNote[]
+  issuedItemsByUser                          DirectItemIssue[]                 @relation("IssuedByUser")
+  issuedItemsToUser                          DirectItemIssue[]                 @relation("IssuedToUser")
+  updatedByUser_DirectIssue                  DirectItemIssue[]                 @relation("UpdatedByUser_DirectIssue")
+  assembleStockReceives                      Disassemble_Reusable_Items[]      @relation("AssembleEmployee")
+  disassembleTasks                           Disassemble_Reusable_Items[]      @relation("DisassembleEmployee")
+  infraItemsCreated                          InfraMaterial[]                   @relation("InfraItemCreatedByUser")
+  infraItemsUpdated                          InfraMaterial[]                   @relation("InfroItemUpdatedByUser")
+  updatedItems                               ItemRawMaterial[]                 @relation("UserUpdates")
+  approvedItemRequests                       ItemRequestData[]                 @relation("ApprovedByUser")
+  declinedItemRequests                       ItemRequestData[]                 @relation("DeclinedByUser")
+  requestedItemRequests                      ItemRequestData[]                 @relation("RequestedByUser")
+  updatedItemRequests                        ItemRequestData[]                 @relation("UpdatedByUser")
+  itemUsage                                  ItemUsage[]
+  adminApprovedPayments                      Payment[]                         @relation("approvedBy_Admin")
+  paymentsCreated                            Payment[]                         @relation("paymentCreatedBy")
+  docApprovedPayments                        Payment[]                         @relation("doc_ApprovedBy")
+  paymentRejectedBy                          Payment[]                         @relation("payment_RejectedBy")
+  paymentsRequested                          Payment[]                         @relation("payment_RequestedBy")
+  paymentTransferred                         Payment[]                         @relation("payment_TransferredBy")
+  productionLogs                             ProductionLog[]
+  followUpCreatedBy                          PurchaseFollowUp[]                @relation("followUp_CreatedBy")
+  followUpUpdatedBy                          PurchaseFollowUp[]                @relation("followUp_UpdatedBy")
+  PurchaseOrder                              PurchaseOrder[]
+  PurchaseOrderReceipt                       PurchaseOrderReceipt[]
+  rawMaterialCreated                         RawMaterial[]                     @relation("ItemCreatedByUser")
+  rawMaterialUpdated                         RawMaterial[]                     @relation("ItemUpdatedByUser")
+  services                                   ServiceRecord[]
+  createdServiceProcess                      Service_Process_Record[]          @relation("CreatedByUser")
+  updatedServiceProcess                      Service_Process_Record[]          @relation("UpdatedByUser")
+  stageActivity                              StageActivity[]
+  stocks                                     StockMovement[]
+  stockMovementBatch                         StockMovementBatch[]
+  termsCreatedBy                             Terms_Conditions[]                @relation("TermsCreatedBy")
+  termsUpdatedBy                             Terms_Conditions[]                @relation("TermsUpdatedBy")
+  toolsCreatedBy                             ToolsEquipments[]                 @relation("ToolsCreatedByUser")
+  toolsUpdatedBy                             ToolsEquipments[]                 @relation("ToolsUpdatedByUser")
+  role                                       Role?                             @relation(fields: [roleId], references: [id])
+  userItemStock                              UserItemStock[]
+  Vendor                                     Vendor[]
+  invoiceCreated                             VendorInvoices[]                  @relation("invoice_CreatedBy")
+  invoiceUpdated                             VendorInvoices[]                  @relation("invoice_UpdatedBy")
+  prePO_Created                              PrePo[]                           @relation("PrePO_CreatedByUser")
+  prePO_Updated                              PrePo[]                           @relation("PrePO_UpdatedByUser")
+  materialReturnedAsEmployee                 MaterialReturn[]                  @relation("MaterialReturn_Employee")
+  materialReturnedProcessed                  MaterialReturn[]                  @relation("MaterialReturn_Storekeeper")
+  contractor_created_by                      contractor[]                      @relation("contractor_created_by")
+  contractor_updated_by                      contractor[]                      @relation("contractor_updated_by")
+  equipment_created_by                       equipment[]                       @relation("equipment_created_by")
+  equipment_updated_by                       equipment[]                       @relation("equipment_updated_by")
+  direct_item_issue_with_approvals           direct_item_issue_with_approval[] @relation("IssuedByUserApp")
+  direct_item_issue_with_approvals_update_by direct_item_issue_with_approval[] @relation("UpdatedByUser_DirectIssueApp")
 
   @@index([roleId], map: "User_roleId_fkey")
 }
@@ -491,41 +497,41 @@ model DirectItemIssue {
 }
 
 model Service_Process_Record {
-  id                   String                       @id @default(uuid())
-  itemTypeId           String?
-  serialNumber         String?
-  stageId              String?
-  initialStageId       String?
-  restartedFromStageId String?
-  status               ProcessStatus                @default(PENDING)
-  createdAt            DateTime                     @default(now())
-  createdBy            String?
-  updatedAt            DateTime                     @updatedAt
-  updatedBy            String?
-  isRepaired           Boolean?
-  quantity             Float?
-  finalRemarks         String?
-  finalStatus          String?
-  isClosed             Boolean                      @default(false)
-  completedAt          DateTime?
-  itemName             String?
-  productName          String?
-  subItemName          String?
-  disassembleSessionId String?
-  disassembleStatus    String?
-  isDisassemblePending Boolean?                     @default(false)
-  warehouseId          String?
-  directItemIssues     DirectItemIssue[]
-  reusableItems        Disassemble_Reusable_Items[]
-  itemRequestData      ItemRequestData[]
-  serviceProcessUsage  ItemUsage[]
-  createdUser          User?                        @relation("CreatedByUser", fields: [createdBy], references: [id])
-  initialStage         Stage?                       @relation("InitialStage", fields: [initialStageId], references: [id])
-  itemType             ItemType?                    @relation(fields: [itemTypeId], references: [id])
-  restartedFromStage   Stage?                       @relation("RestartedFrom", fields: [restartedFromStageId], references: [id])
-  stage                Stage?                       @relation(fields: [stageId], references: [id])
-  updatedUser          User?                        @relation("UpdatedByUser", fields: [updatedBy], references: [id])
-  stageActivity        StageActivity[]
+  id                           String                            @id @default(uuid())
+  itemTypeId                   String?
+  serialNumber                 String?
+  stageId                      String?
+  initialStageId               String?
+  restartedFromStageId         String?
+  status                       ProcessStatus                     @default(PENDING)
+  createdAt                    DateTime                          @default(now())
+  createdBy                    String?
+  updatedAt                    DateTime                          @updatedAt
+  updatedBy                    String?
+  isRepaired                   Boolean?
+  quantity                     Float?
+  finalRemarks                 String?
+  finalStatus                  String?
+  isClosed                     Boolean                           @default(false)
+  completedAt                  DateTime?
+  itemName                     String?
+  productName                  String?
+  subItemName                  String?
+  disassembleSessionId         String?
+  disassembleStatus            String?
+  isDisassemblePending         Boolean?                          @default(false)
+  warehouseId                  String?
+  directItemIssues             DirectItemIssue[]
+  reusableItems                Disassemble_Reusable_Items[]
+  itemRequestData              ItemRequestData[]
+  serviceProcessUsage          ItemUsage[]
+  createdUser                  User?                             @relation("CreatedByUser", fields: [createdBy], references: [id])
+  initialStage                 Stage?                            @relation("InitialStage", fields: [initialStageId], references: [id])
+  itemType                     ItemType?                         @relation(fields: [itemTypeId], references: [id])
+  restartedFromStage           Stage?                            @relation("RestartedFrom", fields: [restartedFromStageId], references: [id])
+  stage                        Stage?                            @relation(fields: [stageId], references: [id])
+  updatedUser                  User?                             @relation("UpdatedByUser", fields: [updatedBy], references: [id])
+  stageActivity                StageActivity[]
 
   @@index([serialNumber])
   @@index([itemName])
@@ -1442,4 +1448,67 @@ model container_list {
 
   @@unique([warehouse_id, name])
   @@index([warehouse_id])
+}
+
+model contractor {
+  id                    String      @id @default(uuid())
+  name                  String
+  contact               String      @unique
+  email                 String?     @unique
+  created_by            String
+  updated_by            String?
+  created_at            DateTime    @default(now())
+  updated_at            DateTime    @updatedAt
+  contractor_created_by User?       @relation("contractor_created_by", fields: [created_by], references: [id])
+  contractor_updated_by User?       @relation("contractor_updated_by", fields: [updated_by], references: [id])
+  equipment             equipment[] @relation("contractor_id_rel")
+}
+
+model equipment {
+  id                           String                            @id @default(uuid())
+  name                         String
+  equipment_number             String
+  rate                         Float
+  usage_location               String?
+  used_by                      String? // used by which team 
+  local_in_charge              String?
+  local_in_charge_contact      String?
+  hq_in_charge                 String?
+  hq_in_charge_contact         String?
+  contractor_id                String
+  created_by                   String
+  updated_by                   String?
+  created_at                   DateTime                          @default(now())
+  updated_at                   DateTime                          @updatedAt
+  contractor_id_rel            contractor?                       @relation("contractor_id_rel", fields: [contractor_id], references: [id])
+  equipment_created_by         User?                             @relation("equipment_created_by", fields: [created_by], references: [id])
+  equipment_updated_by         User?                             @relation("equipment_updated_by", fields: [updated_by], references: [id])
+  directItemIssueWithApprovals direct_item_issue_with_approval[] @relation("equipment_rel")
+
+  @@unique([contractor_id, equipment_number])
+}
+
+enum direct_item_issue_with_approval_status {
+  Pending
+  Approved
+  Reject
+}
+
+model direct_item_issue_with_approval {
+  id                       String                                 @id @default(uuid())
+  warehouseId              String?
+  rawMaterialIssued        Json?
+  issuedBy                 String?
+  issuedAt                 DateTime                               @default(now())
+  remarks                  String?
+  updatedAt                DateTime?                              @updatedAt
+  updatedBy                String?
+  department               String?
+  issuedToName             String?
+  proof_video              String?
+  equipment_id             String
+  status                   direct_item_issue_with_approval_status @default(Pending)
+  equipment_id_rel         equipment                              @relation("equipment_rel", fields: [equipment_id], references: [id])
+  issuedByUser             User?                                  @relation("IssuedByUserApp", fields: [issuedBy], references: [id])
+  updatedByUser            User?                                  @relation("UpdatedByUser_DirectIssueApp", fields: [updatedBy], references: [id])
 }
