@@ -23,12 +23,17 @@ const serverError = (res, label, error) => {
 };
 
 /**
- * Parses rate. Accepts a number or a numeric string ("1200.50" from a form).
+ * Parses the optional rate. Accepts a number or a numeric string ("1200.50"
+ * from a form). Absent, null or empty means "no rate", stored as null.
  * Returns { value } on success or { error } with the reason.
  */
 const parseRate = (raw) => {
-  if (raw === undefined || raw === null || raw === "") {
-    return { error: "Rate is required." };
+  if (
+    raw === undefined ||
+    raw === null ||
+    (typeof raw === "string" && raw.trim() === "")
+  ) {
+    return { value: null };
   }
   const n = typeof raw === "number" ? raw : Number(String(raw).trim());
   if (!Number.isFinite(n)) return { error: "Rate must be a number." };

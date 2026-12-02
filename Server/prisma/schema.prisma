@@ -1468,7 +1468,7 @@ model equipment {
   id                           String                            @id @default(uuid())
   name                         String
   equipment_number             String
-  rate                         Float
+  rate                         Float?
   usage_location               String?
   used_by                      String? // used by which team 
   local_in_charge              String?
