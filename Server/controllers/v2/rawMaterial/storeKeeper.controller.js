@@ -11,6 +11,11 @@ const {
 const { getItemDescriptionMap, keyOf } = require("../../../util/itemDescription");
 
 const QTY_EPSILON = 0.0001;
+const RECEIVING_DOC_DIR = path.join(
+  __dirname,
+  "../../../uploads/purchaseOrder/receivingBill",
+);
+const RECEIVING_DOC_URL = "/uploads/purchaseOrder/receivingBill";
 const VEHICLE_REQUIRED_WAREHOUSES = new Set(["Bhiwani", "Malanpur Warehouse"]);
 const TX_OPTIONS = { maxWait: 10000, timeout: 30000 };
 
@@ -149,16 +154,16 @@ const planSourceReceive = (lines, sourcePo) => {
 };
 
 /**
- * Rejects an invoice number that was already used for this vendor's bills.
- * Invoice numbers are issued by the vendor, so the same number may legitimately
- * appear for two different vendors - but never twice for the same vendor
- * (same PO or another PO of that vendor).
+ * Rejects a receiving-document number that was already used on this vendor's bills.
+ * Invoice / challan numbers are issued by the vendor, so the same number may
+ * legitimately appear for two different vendors - but never twice for the same
+ * vendor (same PO or another PO of that vendor).
  * `client` is prisma or a tx client, so it can run before and inside the tx.
  */
-const assertInvoiceNotDuplicate = async (client, po, invoiceNumber) => {
+const assertDocNotDuplicate = async (client, po, field, value, label) => {
   const existing = await client.purchaseOrderBill.findFirst({
     where: {
-      invoiceNumber,
+      [field]: value,
       purchaseOrder: { vendorId: po.vendorId },
     },
     select: {
@@ -173,35 +178,59 @@ const assertInvoiceNotDuplicate = async (client, po, invoiceNumber) => {
   throw new AppError(
     409,
     samePo
-      ? `Invoice ${invoiceNumber} has already been received against this PO.`
-      : `Invoice ${invoiceNumber} has already been received for this vendor against PO ${existing.purchaseOrder?.poNumber || existing.purchaseOrderId}.`,
+      ? `${label} ${value} has already been received against this PO.`
+      : `${label} ${value} has already been received for this vendor against PO ${existing.purchaseOrder?.poNumber || existing.purchaseOrderId}.`,
   );
+};
+
+/** Duplicate guard for whichever documents this receipt carries. */
+const assertReceivingDocsNotDuplicate = async (
+  client,
+  po,
+  { invoiceNumber, challanNumber },
+) => {
+  if (invoiceNumber) {
+    await assertDocNotDuplicate(
+      client,
+      po,
+      "invoiceNumber",
+      invoiceNumber,
+      "Invoice",
+    );
+  }
+  if (challanNumber) {
+    await assertDocNotDuplicate(
+      client,
+      po,
+      "challan_number",
+      challanNumber,
+      "Challan",
+    );
+  }
 };
 
 const purchaseOrderReceivingBill = async (req, res) => {
   const userId = req.user?.id;
   const warehouseId = String(req.user?.warehouseId);
-  let uploadedFilePath = null;
+  const uploadedFilePaths = [];
 
-  const deleteUploadedFile = async () => {
-    if (!uploadedFilePath) return;
-    try {
-      await fs.unlink(uploadedFilePath);
-    } catch (err) {
-      console.error("⚠️ Failed to delete uploaded file:", err);
+  const deleteUploadedFiles = async () => {
+    for (const filePath of uploadedFilePaths) {
+      try {
+        await fs.unlink(filePath);
+      } catch (err) {
+        console.error("⚠️ Failed to delete uploaded file:", err);
+      }
     }
   };
 
   try {
-    // ================= FILE (set first so every failure path cleans up) =================
+    // ================= FILES (collected first so every failure path cleans up) =================
     const billFile = req.files?.billFile?.[0];
-    if (!billFile) throw new AppError(400, "Bill file is required.");
-
-    uploadedFilePath = path.join(
-      __dirname,
-      "../../../uploads/purchaseOrder/receivingBill",
-      billFile.filename,
-    );
+    const challanFile = req.files?.challanFile?.[0];
+    for (const f of [billFile, challanFile]) {
+      if (f) uploadedFilePaths.push(path.join(RECEIVING_DOC_DIR, f.filename));
+    }
 
     // ================= PARSE BODY =================
     let rawItems = req.body.items;
@@ -213,25 +242,34 @@ const purchaseOrderReceivingBill = async (req, res) => {
       }
     }
 
-    const {
-      purchaseOrderId,
-      invoiceNumber: rawInvoiceNumber,
-      vehicleNumber,
-    } = req.body;
+    const { purchaseOrderId, vehicleNumber } = req.body;
 
-    // Normalised once, so the duplicate check and the stored value always match.
-    const invoiceNumber = String(rawInvoiceNumber || "").trim();
+    // Normalised once (null when absent), so the duplicate checks and every
+    // stored copy of these numbers always agree.
+    const invoiceNumber = String(req.body.invoiceNumber || "").trim() || null;
+    const challanNumber =
+      String(req.body.challanNumber ?? req.body.challan_number ?? "").trim() ||
+      null;
 
-    if (
-      !purchaseOrderId ||
-      !invoiceNumber ||
-      !Array.isArray(rawItems) ||
-      !rawItems.length
-    ) {
+    if (!purchaseOrderId || !Array.isArray(rawItems) || !rawItems.length) {
+      throw new AppError(400, "purchaseOrderId and items are required.");
+    }
+
+    // ================= INVOICE AND / OR CHALLAN =================
+    // Goods may arrive against a tax invoice, against a delivery challan, or
+    // against both together - but at least one of them, and each uploaded
+    // document must carry its own number.
+    if (!billFile && !challanFile) {
       throw new AppError(
         400,
-        "purchaseOrderId, invoiceNumber and items are required.",
+        "An invoice file (billFile) or a challan file (challanFile) is required.",
       );
+    }
+    if (billFile && !invoiceNumber) {
+      throw new AppError(400, "invoiceNumber is required with InvoiceFile.");
+    }
+    if (challanFile && !challanNumber) {
+      throw new AppError(400, "challanNumber is required with challanFile.");
     }
 
     // ================= FETCH + CHECK PO =================
@@ -257,8 +295,11 @@ const purchaseOrderReceivingBill = async (req, res) => {
       throw new AppError(409, `PO already ${po.status}.`);
     }
 
-    // ================= DUPLICATE INVOICE =================
-    await assertInvoiceNotDuplicate(prisma, po, invoiceNumber);
+    // ================= DUPLICATE INVOICE / CHALLAN =================
+    await assertReceivingDocsNotDuplicate(prisma, po, {
+      invoiceNumber,
+      challanNumber,
+    });
 
     // ================= VALIDATE + PREFETCH (all outside the transaction) =================
     const lines = await prepareItems(rawItems, po);
@@ -282,18 +323,26 @@ const purchaseOrderReceivingBill = async (req, res) => {
         throw new AppError(409, `PO already ${fresh?.status ?? "removed"}.`);
       }
 
-      // Re-check inside the tx (guards against the same invoice being submitted twice).
-      await assertInvoiceNotDuplicate(tx, po, invoiceNumber);
+      // Re-check inside the tx (guards against the same document being submitted twice).
+      await assertReceivingDocsNotDuplicate(tx, po, {
+        invoiceNumber,
+        challanNumber,
+      });
 
-      // 1. Bill
+      // 1. Bill (invoice file + number and / or challan file)
       await tx.purchaseOrderBill.create({
         data: {
           purchaseOrderId,
           invoiceNumber,
           vehicleNumber: vehicleNumber || null,
-          fileName: billFile.filename,
-          fileUrl: `/uploads/purchaseOrder/receivingBill/${billFile.filename}`,
-          mimeType: billFile.mimetype,
+          fileName: billFile?.filename || null,
+          fileUrl: billFile ? `${RECEIVING_DOC_URL}/${billFile.filename}` : null,
+          challan_number: challanNumber,
+          challan_name: challanFile?.filename || null,
+          challan_url: challanFile
+            ? `${RECEIVING_DOC_URL}/${challanFile.filename}`
+            : null,
+          mimeType: billFile?.mimetype || challanFile?.mimetype || null,
           uploadedBy: userId,
         },
       });
@@ -525,7 +574,7 @@ const purchaseOrderReceivingBill = async (req, res) => {
     console.error("❌ PO Receiving Error:", err);
 
     // Mongo is only written after commit, so nothing to undo there.
-    await deleteUploadedFile();
+    await deleteUploadedFiles();
 
     let status = 500;
     let message = "PO receiving failed.";
@@ -794,22 +843,29 @@ const getReceivedItems = async (req, res) => {
       }),
     ]);
 
-    // ---------- bill file per (PO, invoice) for this page ----------
+    // ---------- receiving document per (PO, invoice) for this page ----------
     const poIds = [...new Set(receipts.map((r) => r.purchaseOrderId).filter(Boolean))];
     const bills = poIds.length
       ? await prisma.purchaseOrderBill.findMany({
           where: { purchaseOrderId: { in: poIds } },
           orderBy: { createdAt: "desc" },
-          select: { purchaseOrderId: true, invoiceNumber: true, fileUrl: true },
+          select: {
+            purchaseOrderId: true,
+            invoiceNumber: true,
+            fileUrl: true,
+            challan_number: true,
+            challan_url: true,
+          },
         })
       : [];
-    const billUrl = new Map();
+    const billDoc = new Map();
     for (const b of bills) {
       const key = `${b.purchaseOrderId}|${b.invoiceNumber || ""}`;
-      if (!billUrl.has(key)) billUrl.set(key, b.fileUrl); // latest first
+      if (!billDoc.has(key)) billDoc.set(key, b); // latest first
     }
 
     const data = receipts.map((r) => {
+      const bill = billDoc.get(`${r.purchaseOrderId}|${r.invoiceNumber || ""}`);
       const poItem = r.purchaseOrderItem;
       const orderedQty = toNum(poItem?.quantity);
       const totalReceivedQty = toNum(poItem?.receivedQty);
@@ -818,7 +874,9 @@ const getReceivedItems = async (req, res) => {
         receivedDate: r.receivedDate,
         invoiceNumber: r.invoiceNumber,
         vehicleNumber: r.vehicleNumber,
-        billFileUrl: billUrl.get(`${r.purchaseOrderId}|${r.invoiceNumber || ""}`) || null,
+        billFileUrl: bill?.fileUrl || null,
+        challanNumber: bill?.challan_number || null,
+        challanFileUrl: bill?.challan_url || null,
         remarks: r.remarks,
         receivedBy: r.user ? { id: r.user.id, name: r.user.name } : null,
 

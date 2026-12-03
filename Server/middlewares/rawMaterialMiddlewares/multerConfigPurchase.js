@@ -45,7 +45,10 @@ const upload = multer({
   storage,
   fileFilter,
   limits: { fileSize: 5 * 1024 * 1024 },
-}).fields([{ name: "billFile", maxCount: 1 }]);
+}).fields([
+  { name: "billFile", maxCount: 1 },
+  { name: "challanFile", maxCount: 1 },
+]);
 
 const uploadPurchaseOrderBill = (req, res, next) => {
   upload(req, res, async (err) => {

@@ -497,41 +497,41 @@ model DirectItemIssue {
 }
 
 model Service_Process_Record {
-  id                           String                            @id @default(uuid())
-  itemTypeId                   String?
-  serialNumber                 String?
-  stageId                      String?
-  initialStageId               String?
-  restartedFromStageId         String?
-  status                       ProcessStatus                     @default(PENDING)
-  createdAt                    DateTime                          @default(now())
-  createdBy                    String?
-  updatedAt                    DateTime                          @updatedAt
-  updatedBy                    String?
-  isRepaired                   Boolean?
-  quantity                     Float?
-  finalRemarks                 String?
-  finalStatus                  String?
-  isClosed                     Boolean                           @default(false)
-  completedAt                  DateTime?
-  itemName                     String?
-  productName                  String?
-  subItemName                  String?
-  disassembleSessionId         String?
-  disassembleStatus            String?
-  isDisassemblePending         Boolean?                          @default(false)
-  warehouseId                  String?
-  directItemIssues             DirectItemIssue[]
-  reusableItems                Disassemble_Reusable_Items[]
-  itemRequestData              ItemRequestData[]
-  serviceProcessUsage          ItemUsage[]
-  createdUser                  User?                             @relation("CreatedByUser", fields: [createdBy], references: [id])
-  initialStage                 Stage?                            @relation("InitialStage", fields: [initialStageId], references: [id])
-  itemType                     ItemType?                         @relation(fields: [itemTypeId], references: [id])
-  restartedFromStage           Stage?                            @relation("RestartedFrom", fields: [restartedFromStageId], references: [id])
-  stage                        Stage?                            @relation(fields: [stageId], references: [id])
-  updatedUser                  User?                             @relation("UpdatedByUser", fields: [updatedBy], references: [id])
-  stageActivity                StageActivity[]
+  id                   String                       @id @default(uuid())
+  itemTypeId           String?
+  serialNumber         String?
+  stageId              String?
+  initialStageId       String?
+  restartedFromStageId String?
+  status               ProcessStatus                @default(PENDING)
+  createdAt            DateTime                     @default(now())
+  createdBy            String?
+  updatedAt            DateTime                     @updatedAt
+  updatedBy            String?
+  isRepaired           Boolean?
+  quantity             Float?
+  finalRemarks         String?
+  finalStatus          String?
+  isClosed             Boolean                      @default(false)
+  completedAt          DateTime?
+  itemName             String?
+  productName          String?
+  subItemName          String?
+  disassembleSessionId String?
+  disassembleStatus    String?
+  isDisassemblePending Boolean?                     @default(false)
+  warehouseId          String?
+  directItemIssues     DirectItemIssue[]
+  reusableItems        Disassemble_Reusable_Items[]
+  itemRequestData      ItemRequestData[]
+  serviceProcessUsage  ItemUsage[]
+  createdUser          User?                        @relation("CreatedByUser", fields: [createdBy], references: [id])
+  initialStage         Stage?                       @relation("InitialStage", fields: [initialStageId], references: [id])
+  itemType             ItemType?                    @relation(fields: [itemTypeId], references: [id])
+  restartedFromStage   Stage?                       @relation("RestartedFrom", fields: [restartedFromStageId], references: [id])
+  stage                Stage?                       @relation(fields: [stageId], references: [id])
+  updatedUser          User?                        @relation("UpdatedByUser", fields: [updatedBy], references: [id])
+  stageActivity        StageActivity[]
 
   @@index([serialNumber])
   @@index([itemName])
@@ -1011,9 +1011,12 @@ model DamagedStock {
 model PurchaseOrderBill {
   id              String        @id @default(uuid())
   purchaseOrderId String
-  fileName        String
-  fileUrl         String
-  mimeType        String
+  fileName        String?
+  fileUrl         String?
+  mimeType        String?
+  challan_number String?
+  challan_name     String?
+  challan_url      String?
   uploadedBy      String
   createdAt       DateTime      @default(now())
   invoiceNumber   String?
@@ -1495,20 +1498,20 @@ enum direct_item_issue_with_approval_status {
 }
 
 model direct_item_issue_with_approval {
-  id                       String                                 @id @default(uuid())
-  warehouseId              String?
-  rawMaterialIssued        Json?
-  issuedBy                 String?
-  issuedAt                 DateTime                               @default(now())
-  remarks                  String?
-  updatedAt                DateTime?                              @updatedAt
-  updatedBy                String?
-  department               String?
-  issuedToName             String?
-  proof_video              String?
-  equipment_id             String
-  status                   direct_item_issue_with_approval_status @default(Pending)
-  equipment_id_rel         equipment                              @relation("equipment_rel", fields: [equipment_id], references: [id])
-  issuedByUser             User?                                  @relation("IssuedByUserApp", fields: [issuedBy], references: [id])
-  updatedByUser            User?                                  @relation("UpdatedByUser_DirectIssueApp", fields: [updatedBy], references: [id])
+  id                String                                 @id @default(uuid())
+  warehouseId       String?
+  rawMaterialIssued Json?
+  issuedBy          String?
+  issuedAt          DateTime                               @default(now())
+  remarks           String?
+  updatedAt         DateTime?                              @updatedAt
+  updatedBy         String?
+  department        String?
+  issuedToName      String?
+  proof_video       String?
+  equipment_id      String
+  status            direct_item_issue_with_approval_status @default(Pending)
+  equipment_id_rel  equipment                              @relation("equipment_rel", fields: [equipment_id], references: [id])
+  issuedByUser      User?                                  @relation("IssuedByUserApp", fields: [issuedBy], references: [id])
+  updatedByUser     User?                                  @relation("UpdatedByUser_DirectIssueApp", fields: [updatedBy], references: [id])
 }
