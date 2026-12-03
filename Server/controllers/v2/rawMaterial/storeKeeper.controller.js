@@ -148,6 +148,36 @@ const planSourceReceive = (lines, sourcePo) => {
   }
 };
 
+/**
+ * Rejects an invoice number that was already used for this vendor's bills.
+ * Invoice numbers are issued by the vendor, so the same number may legitimately
+ * appear for two different vendors - but never twice for the same vendor
+ * (same PO or another PO of that vendor).
+ * `client` is prisma or a tx client, so it can run before and inside the tx.
+ */
+const assertInvoiceNotDuplicate = async (client, po, invoiceNumber) => {
+  const existing = await client.purchaseOrderBill.findFirst({
+    where: {
+      invoiceNumber,
+      purchaseOrder: { vendorId: po.vendorId },
+    },
+    select: {
+      purchaseOrderId: true,
+      purchaseOrder: { select: { poNumber: true } },
+    },
+  });
+
+  if (!existing) return;
+
+  const samePo = existing.purchaseOrderId === po.id;
+  throw new AppError(
+    409,
+    samePo
+      ? `Invoice ${invoiceNumber} has already been received against this PO.`
+      : `Invoice ${invoiceNumber} has already been received for this vendor against PO ${existing.purchaseOrder?.poNumber || existing.purchaseOrderId}.`,
+  );
+};
+
 const purchaseOrderReceivingBill = async (req, res) => {
   const userId = req.user?.id;
   const warehouseId = String(req.user?.warehouseId);
@@ -183,7 +213,14 @@ const purchaseOrderReceivingBill = async (req, res) => {
       }
     }
 
-    const { purchaseOrderId, invoiceNumber, vehicleNumber } = req.body;
+    const {
+      purchaseOrderId,
+      invoiceNumber: rawInvoiceNumber,
+      vehicleNumber,
+    } = req.body;
+
+    // Normalised once, so the duplicate check and the stored value always match.
+    const invoiceNumber = String(rawInvoiceNumber || "").trim();
 
     if (
       !purchaseOrderId ||
@@ -220,6 +257,9 @@ const purchaseOrderReceivingBill = async (req, res) => {
       throw new AppError(409, `PO already ${po.status}.`);
     }
 
+    // ================= DUPLICATE INVOICE =================
+    await assertInvoiceNotDuplicate(prisma, po, invoiceNumber);
+
     // ================= VALIDATE + PREFETCH (all outside the transaction) =================
     const lines = await prepareItems(rawItems, po);
     for (const l of lines) l.stockMode = STOCK_MODE.ADD;
@@ -241,6 +281,9 @@ const purchaseOrderReceivingBill = async (req, res) => {
       if (!fresh || ["Cancelled", "Received"].includes(fresh.status)) {
         throw new AppError(409, `PO already ${fresh?.status ?? "removed"}.`);
       }
+
+      // Re-check inside the tx (guards against the same invoice being submitted twice).
+      await assertInvoiceNotDuplicate(tx, po, invoiceNumber);
 
       // 1. Bill
       await tx.purchaseOrderBill.create({
