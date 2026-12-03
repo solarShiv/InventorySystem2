@@ -11,7 +11,7 @@ ALTER TABLE `PurchaseOrderBill` DROP FOREIGN KEY `PurchaseOrderBill_debitNoteId_
 DROP INDEX `PurchaseOrderBill_debitNoteId_fkey` ON `PurchaseOrderBill`;
 
 -- AlterTable
-ALTER TABLE `PurchaseOrderBill` DROP COLUMN `debitNoteId`,
+ALTER TABLE `PurchaseOrderBill` 
     ADD COLUMN `challan_name` VARCHAR(191) NULL,
     ADD COLUMN `challan_number` VARCHAR(191) NULL,
     ADD COLUMN `challan_url` VARCHAR(191) NULL,
