@@ -1,9 +1,3 @@
-/*
-  Warnings:
-
-  - You are about to drop the column `debitNoteId` on the `purchaseorderbill` table. All the data in the column will be lost.
-
-*/
 -- DropForeignKey
 ALTER TABLE `PurchaseOrderBill` DROP FOREIGN KEY `PurchaseOrderBill_debitNoteId_fkey`;
 
