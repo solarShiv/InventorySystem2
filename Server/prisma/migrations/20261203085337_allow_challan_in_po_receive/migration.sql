@@ -1,9 +1,3 @@
--- DropForeignKey
-ALTER TABLE `PurchaseOrderBill` DROP FOREIGN KEY `PurchaseOrderBill_debitNoteId_fkey`;
-
--- DropIndex
-DROP INDEX `PurchaseOrderBill_debitNoteId_fkey` ON `PurchaseOrderBill`;
-
 -- AlterTable
 ALTER TABLE `PurchaseOrderBill` 
     ADD COLUMN `challan_name` VARCHAR(191) NULL,
