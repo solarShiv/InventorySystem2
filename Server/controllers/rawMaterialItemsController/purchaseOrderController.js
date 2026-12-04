@@ -3445,6 +3445,26 @@ const getPOList = async (req, res) => {
         status: true,
         expectedDeliveryDate: true,
         source_po_id:true,
+        // ✅ Transfer links: resalePos = POs created OUT of this one (so this
+        //    PO was transferred on), sourcePo = the PO this one came from.
+        resalePos: {
+          select: {
+            id: true,
+            poNumber: true,
+            status: true,
+            poDate: true,
+            warehouseName: true,
+          },
+        },
+        sourcePo: {
+          select: {
+            id: true,
+            poNumber: true,
+            status: true,
+            poDate: true,
+            warehouseName: true,
+          },
+        },
         // ✅ Always return ALL items 
         items: {
           select: {
@@ -3485,8 +3505,12 @@ const getPOList = async (req, res) => {
       },
     });
 
-    const formattedPOList = poList.map((po) => ({
+    const formattedPOList = poList.map(({ resalePos, sourcePo, ...po }) => ({
       ...po,
+      // ✅ true on the PO that was transferred away (the source side).
+      is_transfer: resalePos.length > 0,
+      transferredTo: resalePos,
+      transferredFrom: sourcePo || null,
       displayGrandTotal:
         po.currency === "INR" ? po.grandTotal : po.foreignGrandTotal,
       receipts: po.receipts.map(({ user, ...receipt }) => ({
