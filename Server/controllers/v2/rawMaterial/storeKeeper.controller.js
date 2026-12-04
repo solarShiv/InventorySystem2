@@ -614,10 +614,32 @@ const getPendingPOsForReceiving = async (req, res) => {
       },
     });
 
-    // 2️⃣ Item descriptions from MySQL (RawMaterial) + Mongo (SystemItem), one query each
-    const descriptionMap = await getItemDescriptionMap(
-      pos.flatMap((po) => po.items),
-    );
+    // 2️⃣ Item descriptions (one query per DB) + the transfer links, in parallel.
+    //    transferTargets = POs created OUT of these POs, i.e. these POs were
+    //    transferred on; that is what is_transfer reports.
+    const [descriptionMap, transferTargets] = await Promise.all([
+      getItemDescriptionMap(pos.flatMap((po) => po.items)),
+      pos.length
+        ? prisma.purchaseOrder.findMany({
+            where: { source_po_id: { in: pos.map((po) => po.id) } },
+            select: {
+              id: true,
+              poNumber: true,
+              status: true,
+              warehouseName: true,
+              source_po_id: true,
+            },
+          })
+        : [],
+    ]);
+
+    const transferredToByPo = new Map();
+    for (const { source_po_id, ...target } of transferTargets) {
+      if (!transferredToByPo.has(source_po_id)) {
+        transferredToByPo.set(source_po_id, []);
+      }
+      transferredToByPo.get(source_po_id).push(target);
+    }
 
     // 3️⃣ Filter POs + Items in JS
     const pendingPOs = pos
@@ -633,6 +655,8 @@ const getPendingPOsForReceiving = async (req, res) => {
         if (pendingItems.length === 0) return null;
 
         // ✅ return PO with ONLY pending items
+        const transferredTo = transferredToByPo.get(po.id) || [];
+
         return {
           id: po.id,
           poNumber: po.poNumber,
@@ -646,6 +670,10 @@ const getPendingPOsForReceiving = async (req, res) => {
           expectedDeliveryDate: po.expectedDeliveryDate,
           status: po.status,
           approvalStatus: po.approvalStatus,
+          source_po_id: po.source_po_id,
+          // true on the PO that was transferred away (the source side).
+          is_transfer: transferredTo.length > 0,
+          transferredTo,
           items: pendingItems.map((item) => ({
             id: item.id,
             itemId: item.itemId,
