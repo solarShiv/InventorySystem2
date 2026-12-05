@@ -76,6 +76,7 @@ model User {
   updatedAt                                  DateTime                          @default(now()) @updatedAt
   warehouseId                                String?
   allotedCompany                             Json?
+  department_id                              String?
   BankDetail                                 BankDetail[]
   Company                                    Company[]
   damagedStocksCreated                       DamagedStock[]                    @relation("Damaged_Stock_CreatedBy")
@@ -132,11 +133,19 @@ model User {
   equipment_updated_by                       equipment[]                       @relation("equipment_updated_by")
   direct_item_issue_with_approvals           direct_item_issue_with_approval[] @relation("IssuedByUserApp")
   direct_item_issue_with_approvals_update_by direct_item_issue_with_approval[] @relation("UpdatedByUser_DirectIssueApp")
+  department                                 department[]
 
   @@index([roleId], map: "User_roleId_fkey")
 }
 
 model Role {
+  id        String   @id @default(uuid())
+  name      String?  @unique
+  createdAt DateTime @default(now())
+  users     User[]
+}
+
+model department {
   id        String   @id @default(uuid())
   name      String?  @unique
   createdAt DateTime @default(now())
@@ -1014,9 +1023,9 @@ model PurchaseOrderBill {
   fileName        String?
   fileUrl         String?
   mimeType        String?
-  challan_number String?
-  challan_name     String?
-  challan_url      String?
+  challan_number  String?
+  challan_name    String?
+  challan_url     String?
   uploadedBy      String
   createdAt       DateTime      @default(now())
   invoiceNumber   String?
