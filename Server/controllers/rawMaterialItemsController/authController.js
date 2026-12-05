@@ -20,7 +20,8 @@ const addUser = async (req, res) => {
       block,
       district,
       state,
-      allotedCompany
+      allotedCompany,
+      department_id
     } = req.body;
 
     if (!name || !email || !password || !roleId) {
@@ -47,6 +48,27 @@ const addUser = async (req, res) => {
       });
     }
 
+    // department_id is optional. Validate it here so a bad id comes back as a
+    // readable 400 instead of a raw foreign-key error from the database.
+    const departmentId =
+      typeof department_id === "string" && department_id.trim()
+        ? department_id.trim()
+        : null;
+
+    if (departmentId) {
+      const existingDepartment = await prisma.department.findUnique({
+        where: { id: departmentId },
+        select: { id: true },
+      });
+
+      if (!existingDepartment) {
+        return res.status(400).json({
+          success: false,
+          message: "Invalid department_id. Department does not exist.",
+        });
+      }
+    }
+
     const hashedPassword = await bcrypt.hash(password, 10);
 
     const newUser = await prisma.user.create({
@@ -62,7 +84,26 @@ const addUser = async (req, res) => {
         state: state || null,
         isActive: true,
         refreshToken: null,
-        allotedCompany: allotedCompany || []
+        allotedCompany: allotedCompany || [],
+        department_id: departmentId,
+      },
+      // Explicit select: the previous version returned the whole row, which
+      // included the bcrypt hash and refreshToken.
+      select: {
+        id: true,
+        name: true,
+        email: true,
+        contact: true,
+        roleId: true,
+        warehouseId: true,
+        block: true,
+        district: true,
+        state: true,
+        isActive: true,
+        allotedCompany: true,
+        createdAt: true,
+        department_id: true,
+        department: { select: { id: true, name: true } },
       },
     });
 

@@ -133,9 +133,10 @@ model User {
   equipment_updated_by                       equipment[]                       @relation("equipment_updated_by")
   direct_item_issue_with_approvals           direct_item_issue_with_approval[] @relation("IssuedByUserApp")
   direct_item_issue_with_approvals_update_by direct_item_issue_with_approval[] @relation("UpdatedByUser_DirectIssueApp")
-  department                                 department[]
+  department                                 department?                       @relation(fields: [department_id], references: [id])
 
   @@index([roleId], map: "User_roleId_fkey")
+  @@index([department_id], map: "User_department_id_fkey")
 }
 
 model Role {

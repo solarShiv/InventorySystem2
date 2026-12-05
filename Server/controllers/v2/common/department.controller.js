@@ -199,9 +199,9 @@ const updateDepartment = async (req, res) => {
 /**
  * DELETE /v2/common/department/:id
  *
- * Refused while users are still attached. The department <-> User relation
- * carries no FK on the users table, so the delete would succeed and silently
- * detach them instead of failing — hence the explicit check.
+ * Refused while users are still attached. User.department_id is ON DELETE SET
+ * NULL, so the database would let the delete through and quietly blank those
+ * users' department instead of refusing — hence the explicit check.
  */
 const deleteDepartment = async (req, res) => {
   try {

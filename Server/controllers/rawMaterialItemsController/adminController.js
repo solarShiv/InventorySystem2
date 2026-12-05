@@ -293,7 +293,14 @@ const addWarehouse = async (req, res) => {
 
 const showEmployees = async (req, res) => {
   try {
+    // Optional ?departmentId=... narrows the list to one department.
+    const departmentId =
+      typeof req.query.departmentId === "string" && req.query.departmentId.trim()
+        ? req.query.departmentId.trim()
+        : null;
+
     const allEmployees = await prisma.user.findMany({
+      where: departmentId ? { department_id: departmentId } : {},
       select: {
         id: true,
         name: true,
@@ -302,6 +309,13 @@ const showEmployees = async (req, res) => {
         roleId: true,
         role: {
           select: {
+            name: true,
+          },
+        },
+        department_id: true,
+        department: {
+          select: {
+            id: true,
             name: true,
           },
         },
@@ -366,6 +380,95 @@ const deactivateEmployee = async (req, res) => {
       success: true,
       message: status ? "Employee account activated successfully" : "Employee account deactivated successfully",
       data: deactivateEmp,
+    });
+  } catch (error) {
+    return res.status(500).json({
+      success: false,
+      message: "Internal Server Error",
+      error: error.message,
+    });
+  }
+};
+
+/**
+ * PUT /admin/updateEmployeeDepartment
+ * Body: { empId, department_id }
+ *
+ * Signup only covers users created from now on; every user that already exists
+ * has department_id = null, so this is how they get assigned one.
+ * Send department_id: null to remove a user's department.
+ */
+const updateEmployeeDepartment = async (req, res) => {
+  try {
+    const { empId, department_id } = req.body;
+
+    if (!empId) {
+      return res.status(400).json({
+        success: false,
+        message: "empId is required",
+      });
+    }
+
+    // An absent key is a mistake; an explicit null is a request to unassign.
+    if (department_id === undefined) {
+      return res.status(400).json({
+        success: false,
+        message:
+          "department_id is required. Send null to remove the department.",
+      });
+    }
+
+    const departmentId =
+      typeof department_id === "string" && department_id.trim()
+        ? department_id.trim()
+        : null;
+
+    const existingEmployee = await prisma.user.findUnique({
+      where: { id: empId },
+      select: { id: true },
+    });
+
+    if (!existingEmployee) {
+      return res.status(404).json({
+        success: false,
+        message: "Employee with empId doesn't exists",
+      });
+    }
+
+    if (departmentId) {
+      const existingDepartment = await prisma.department.findUnique({
+        where: { id: departmentId },
+        select: { id: true },
+      });
+
+      if (!existingDepartment) {
+        return res.status(400).json({
+          success: false,
+          message: "Invalid department_id. Department does not exist.",
+        });
+      }
+    }
+
+    const updatedEmployee = await prisma.user.update({
+      where: { id: empId },
+      data: { department_id: departmentId },
+      select: {
+        id: true,
+        name: true,
+        email: true,
+        roleId: true,
+        role: { select: { name: true } },
+        department_id: true,
+        department: { select: { id: true, name: true } },
+      },
+    });
+
+    return res.status(200).json({
+      success: true,
+      message: departmentId
+        ? "Employee department updated successfully"
+        : "Employee department removed successfully",
+      data: updatedEmployee,
     });
   } catch (error) {
     return res.status(500).json({
@@ -4569,6 +4672,7 @@ module.exports = {
   showEmployees,
   deactivateEmployee,
   activateEmployee,
+  updateEmployeeDepartment,
   addItem,
   addRawMaterial,
   showItems,

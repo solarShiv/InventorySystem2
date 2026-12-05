@@ -11,6 +11,7 @@ const upload = multer({ storage: multer.memoryStorage() });
 router.get("/showEmployees", tokenVerification(['Admin']), adminController.showEmployees);
 router.put("/deactivateEmployee", tokenVerification(['Admin']), adminController.deactivateEmployee);
 router.put("/activateEmployee", tokenVerification(['Admin']), adminController.activateEmployee);
+router.put("/updateEmployeeDepartment", tokenVerification(['Admin']), adminController.updateEmployeeDepartment);
 router.post("/addItem", tokenVerification(['Admin']),  adminController.addItem);
 
 router.post("/addRawMaterial", tokenVerification(['Admin']), adminController.addRawMaterial);
