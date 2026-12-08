@@ -1525,3 +1525,20 @@ model direct_item_issue_with_approval {
   issuedByUser      User?                                  @relation("IssuedByUserApp", fields: [issuedBy], references: [id])
   updatedByUser     User?                                  @relation("UpdatedByUser_DirectIssueApp", fields: [updatedBy], references: [id])
 }
+
+// account details of field employee for transfer salary
+
+model field_emp_account {
+  id             String   @id @default(uuid())
+  emp_id         String
+  adhar          String?
+  pen            String?
+  ac_holder_name String
+  ac_no          String
+  ac_ifsc        String
+  ac_bank_name   String
+  created_by     String
+  updated_by     String
+  created_at     DateTime
+  updated_at     DateTime @updatedAt
+}

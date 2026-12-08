@@ -2,6 +2,7 @@ const {incomingItemsData, pickupItemOfServicePerson, servicePersonDashboard, sho
 const {showWarehouses, viewApprovedOrderHistory} = require("../controllers/serviceControllers/warehouseController");
 const {getPickupItemData, createInstallationData, sendOtp, verifyOtp, resendOtp, getServicePersonInstallationData, checkServicePersonLatLong} = require("../controllers/serviceControllers/installationDataController");
 const {empDashboard, showNewInstallationDataToInstaller, updateStatusOfIncomingItems, showAcceptedInstallationData, newSystemInstallation, pickupItemsByServicePerson, updateFarmerActivitySerialNumbers, getInstallationDataWithImages, updateInstallationFilesByFieldPerson} = require("../controllers/serviceControllers/servicePersonController");
+const {addAccountDetails} = require("../controllers/v2/servicePerson.controller");
 const {uploadHandler} = require("../middlewares/multerConfig");
 const { userVerification } = require("../middlewares/authMiddlewares");
 const router = require("express").Router();
@@ -37,6 +38,6 @@ router.post("/update-installation-images", userVerification(['serviceperson', 's
 // router.post("/update-farmer-acitvity-serial-numbers", userVerification(['serviceperson', 'surveyperson', 'installer']), updateFarmerActivitySerialNumbers)
 
 router.get("/pickupItemsByServicePerson", pickupItemsByServicePerson);
-
+router.post("/account-details", addAccountDetails);
 
 module.exports = router;
