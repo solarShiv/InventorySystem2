@@ -7368,17 +7368,46 @@ module.exports.getAllDispatchHistory = async (req, res) => {
   try {
     const baseUrl = `${req.protocol}://${req.get("host")}`;
 
-    let { pageNo = 1, limit = 50 } = req.query;
+    let { pageNo = 1, limit = 50, farmerSaralId } = req.query;
 
     pageNo = Number(pageNo || 50);
     limit = Number(limit || 50);
 
     const skip = (pageNo - 1) * limit;
 
-    const totalRecord = await DispatchDetails.countDocuments();
+    // ==========================================
+    // FARMER SARAL ID FILTER
+    // farmerSaralId lives on inFarmerItemsActivities,
+    // so the matching activity ids are resolved first
+    // and then used to filter the dispatch records.
+    // ==========================================
+
+    const searchSaralId =
+      typeof farmerSaralId === "string" ? farmerSaralId.trim() : "";
+
+    const matchQuery = {};
+
+    if (searchSaralId) {
+      const matchedActivities = await FarmerItemsActivity.find(
+        {
+          farmerSaralId: searchSaralId.toUpperCase(),
+        },
+        { _id: 1 }
+      ).lean();
+
+      matchQuery.dispatchedSystems = {
+        $in: matchedActivities.map((activity) => activity._id),
+      };
+    }
+
+    const totalRecord = await DispatchDetails.countDocuments(matchQuery);
     const totalPages = Math.ceil(totalRecord / limit);
 
     const history = await DispatchDetails.aggregate([
+      {
+        $match: matchQuery,
+      },
+
       {
         $sort: {
           createdAt: -1,
@@ -7670,6 +7699,32 @@ module.exports.getAllDispatchHistory = async (req, res) => {
           },
         },
       },
+
+      // ==========================================
+      // KEEP ONLY THE SEARCHED FARMER
+      // ==========================================
+
+      ...(searchSaralId
+        ? [
+            {
+              $addFields: {
+                farmers: {
+                  $filter: {
+                    input: "$farmers",
+                    as: "f",
+
+                    cond: {
+                      $eq: [
+                        { $toUpper: { $ifNull: ["$$f.farmerSaralId", ""] } },
+                        searchSaralId.toUpperCase(),
+                      ],
+                    },
+                  },
+                },
+              },
+            },
+          ]
+        : []),
 
       // ==========================================
       // FINAL RESPONSE
