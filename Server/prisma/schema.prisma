@@ -842,8 +842,8 @@ model PurchaseOrder {
   emailSentBy              String?
   emailResentCount         Int                       @default(0)
   emailLastResentAt        DateTime?
-  paymentTerms             String?
-  deliveryTerms            String?
+  paymentTerms             String?                   @db.Text
+  deliveryTerms            String?                   @db.Text
   contactPerson            String?
   cellNo                   String?
   warranty                 String?
