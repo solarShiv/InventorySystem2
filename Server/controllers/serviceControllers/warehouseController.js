@@ -217,15 +217,46 @@ module.exports.viewWarehousePersons = async (req, res) => {
 
 module.exports.viewServicePersons = async (req, res) => {
   try {
-    const allServicePersons = await ServicePerson.find().select(
-      "-password -role -createdAt -refreshToken -__v",
-    );
-    if (!allServicePersons) {
+    const servicePersons = await ServicePerson.find()
+      .select("-password -role -createdAt -refreshToken -__v")
+      .lean();
+    if (!servicePersons) {
       return res.status(404).json({
         success: false,
         message: "Service Persons Data Not Found",
       });
     }
+
+    // account details live in mysql (field_emp_account), keyed by the mongo _id
+    const empIds = servicePersons.map((person) => String(person._id));
+    const accounts = empIds.length
+      ? await prisma.field_emp_account.findMany({
+          where: { emp_id: { in: empIds } },
+          select: {
+            id: true,
+            emp_id: true,
+            adhar: true,
+            pen: true,
+            ac_holder_name: true,
+            ac_no: true,
+            ac_ifsc: true,
+            ac_bank_name: true,
+            created_by: true,
+            updated_by: true,
+            created_at: true,
+            updated_at: true,
+          },
+        })
+      : [];
+
+    const accountByEmpId = new Map(
+      accounts.map((account) => [account.emp_id, account]),
+    );
+
+    const allServicePersons = servicePersons.map((person) => ({
+      ...person,
+      account: accountByEmpId.get(String(person._id)) || null,
+    }));
 
     return res.status(200).json({
       success: true,
