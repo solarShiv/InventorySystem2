@@ -1,18 +1,3 @@
-/*
-  Warnings:
-
-  - You are about to drop the column `debitNoteId` on the `purchaseorderbill` table. All the data in the column will be lost.
-
-*/
--- DropForeignKey
-ALTER TABLE `purchaseorderbill` DROP FOREIGN KEY `PurchaseOrderBill_debitNoteId_fkey`;
-
--- DropIndex
-DROP INDEX `PurchaseOrderBill_debitNoteId_fkey` ON `purchaseorderbill`;
-
--- AlterTable
-ALTER TABLE `purchaseorderbill` DROP COLUMN `debitNoteId`;
-
 -- CreateTable
 CREATE TABLE `pv_module` (
     `id` VARCHAR(191) NOT NULL,
@@ -132,9 +117,3 @@ ALTER TABLE `m_p_structure_item` ADD CONSTRAINT `m_p_structure_item_mega_project
 
 -- AddForeignKey
 ALTER TABLE `m_p_mounting_structure_item` ADD CONSTRAINT `m_p_mounting_structure_item_mega_project_id_fkey` FOREIGN KEY (`mega_project_id`) REFERENCES `mega_project`(`id`) ON DELETE RESTRICT ON UPDATE CASCADE;
-
--- RenameIndex
-ALTER TABLE `payment` RENAME INDEX `Payment_debitNoteId_idx` TO `Payment_debitNoteId_fkey`;
-
--- RenameIndex
-ALTER TABLE `payment` RENAME INDEX `Payment_poId_idx` TO `Payment_poId_fkey`;
