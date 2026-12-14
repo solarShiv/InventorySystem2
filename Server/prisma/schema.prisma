@@ -1527,7 +1527,6 @@ model direct_item_issue_with_approval {
 }
 
 // account details of field employee for transfer salary
-
 model field_emp_account {
   id             String   @id @default(uuid())
   emp_id         String
@@ -1541,4 +1540,106 @@ model field_emp_account {
   updated_by     String
   created_at     DateTime
   updated_at     DateTime @updatedAt
+}
+
+// mega project 
+
+model pv_module {
+  id         String   @id @default(uuid())
+  name       String
+  category   String
+  watt       String
+  created_by String
+  updated_by String?
+  created_at DateTime @default(now())
+  updated_at DateTime @updatedAt
+
+  @@unique([name, category, watt])
+}
+
+model table_configuration_list {
+  id         String   @id @default(uuid())
+  name       String   @unique
+  created_by String
+  updated_by String?
+  created_at DateTime @default(now())
+  updated_at DateTime @updatedAt
+}
+
+model mega_project {
+  id                           String                        @id @default(uuid())
+  name                         String
+  capacity                     String
+  client                       String
+  consultant                   String
+  epc                          String
+  plant_capacity_ac            String
+  plant_capacity_dc            String
+  pv_module_datasheet          String
+  site_location                String
+  table_configuration          Json
+  table_plate                  Json?
+  tilt_angle                   String
+  created_by                   String
+  updated_by                   String?
+  created_at                   DateTime                      @default(now())
+  updated_at                   DateTime                      @updatedAt
+  m_p_structure_items          m_p_structure_item[]          @relation("mega_project_rel")
+  m_p_mounting_structure_items m_p_mounting_structure_item[] @relation("m_p_rel")
+}
+
+model m_p_structure_item {
+  id                    String       @id @default(uuid())
+  item_Id               String
+  sectinal_details      String?
+  quantity              Int
+  grade_of_steel        String?
+  material              String // Galvalume
+  material_thikness     String? // AZ-150
+  length                String?
+  unit_weight           String?
+  component_weight      String?
+  total_weight          String?
+  total_weight_with_gal String?
+  total_quantity        String?
+  total_weight_of_table String?
+  item_type             String // electrical, machnical
+  created_by            String
+  updated_by            String?
+  created_at            DateTime     @default(now())
+  updated_at            DateTime     @updatedAt
+  table_config_name     String // 2PX28 BOM, 2PX14 BOM, 2PX7 BOM 
+  mega_project_id       String
+  mega_project_rel      mega_project @relation("mega_project_rel", fields: [mega_project_id], references: [id])
+}
+
+model m_p_mounting_structure_item {
+  id                     String       @id @default(uuid())
+  connection_description String
+  item_id                String
+  item_length            String?
+  material_desc          String?
+  no_of_set_table        Int?
+  quantity               Int
+  table_config_name      String // 2PX28 BOM, 2PX14 BOM, 2PX7 BOM 
+  mega_project_id        String
+  created_by             String
+  updated_by             String?
+  created_at             DateTime     @default(now())
+  updated_at             DateTime     @updatedAt
+  m_p_rel                mega_project @relation("m_p_rel", fields: [mega_project_id], references: [id])
+}
+
+model m_p_common_item {
+  id              String   @id @default(uuid())
+  item_id         String
+  specification   String?
+  unit            String
+  quantity        String
+  remark          String
+  created_by      String
+  updated_by      String?
+  created_at      DateTime @default(now())
+  updated_at      DateTime @updatedAt
+  mega_project_id String
 }
