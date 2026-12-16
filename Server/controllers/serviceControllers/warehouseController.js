@@ -3545,14 +3545,16 @@ module.exports.outgoingWToWSystemItemsHistory = async (req, res) => {
 
 module.exports.allServiceSurveyPersons = async (req, res) => {
   try {
-    const { state } = req.query;
+    const { state, role } = req.query;
     console.log("State:", state);
 
     const filter = { isActive: true };
     if (state) {
       filter.state = state;
     }
-
+    if(role){
+      filter.role = role;
+    }
     // Fetch servicepersons with role = serviceperson OR fieldsales
     const servicePersons = await ServicePerson.find({
       ...filter,
