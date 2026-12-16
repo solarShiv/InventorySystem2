@@ -629,8 +629,8 @@ const createCommonItems = createItemsHandler(COMMON_ITEM_SPEC);
  *                       page, limit (max 100),
  *                       sortOrder = asc | desc (by created_at, default desc)
  *
- * Lists projects with item counts only; use GET /v2/mega-project/:id for the
- * items themselves.
+ * Lists projects with all their structure, mounting structure and common
+ * items, plus item counts.
  */
 const getMegaProjects = async (req, res) => {
   try {
@@ -639,6 +639,7 @@ const getMegaProjects = async (req, res) => {
     const pageSize = Math.min(toPositiveInt(req.query.limit, 20), MAX_LIMIT);
     const sortOrder =
       String(req.query.sortOrder).toLowerCase() === "asc" ? "asc" : "desc";
+    const itemOrder = [{ table_config_name: "asc" }, { created_at: "asc" }];
 
     const where = search
       ? {
@@ -659,37 +660,55 @@ const getMegaProjects = async (req, res) => {
         orderBy: [{ created_at: sortOrder }, { id: "asc" }],
         select: {
           ...MEGA_PROJECT_SELECT,
-          _count: {
-            select: {
-              m_p_structure_items: true,
-              m_p_mounting_structure_items: true,
-            },
+          m_p_structure_items: {
+            select: STRUCTURE_ITEM_SPEC.select,
+            orderBy: itemOrder,
+          },
+          m_p_mounting_structure_items: {
+            select: MOUNTING_STRUCTURE_ITEM_SPEC.select,
+            orderBy: itemOrder,
           },
         },
       }),
     ]);
 
-    // m_p_common_item has no relation to mega_project, so count it separately.
+    // m_p_common_item has no relation to mega_project, so fetch it separately
+    // for the whole page in one query and group by project.
     const projectIds = projects.map((project) => project.id);
-    const commonCounts = projectIds.length
-      ? await prisma.m_p_common_item.groupBy({
-          by: ["mega_project_id"],
+    const commonItems = projectIds.length
+      ? await prisma.m_p_common_item.findMany({
           where: { mega_project_id: { in: projectIds } },
-          _count: { _all: true },
+          select: COMMON_ITEM_SPEC.select,
+          orderBy: { created_at: "asc" },
         })
       : [];
-    const commonCountById = new Map(
-      commonCounts.map((row) => [row.mega_project_id, row._count._all]),
-    );
+    const commonItemsById = new Map();
+    for (const item of commonItems) {
+      const list = commonItemsById.get(item.mega_project_id) || [];
+      list.push(item);
+      commonItemsById.set(item.mega_project_id, list);
+    }
 
-    const data = projects.map(({ _count, ...project }) => ({
-      ...project,
-      item_counts: {
-        structure_items: _count.m_p_structure_items,
-        mounting_structure_items: _count.m_p_mounting_structure_items,
-        common_items: commonCountById.get(project.id) || 0,
+    const data = projects.map(
+      ({
+        m_p_structure_items: structureItems,
+        m_p_mounting_structure_items: mountingStructureItems,
+        ...project
+      }) => {
+        const common = commonItemsById.get(project.id) || [];
+        return {
+          ...project,
+          item_counts: {
+            structure_items: structureItems.length,
+            mounting_structure_items: mountingStructureItems.length,
+            common_items: common.length,
+          },
+          structure_items: structureItems,
+          mounting_structure_items: mountingStructureItems,
+          common_items: common,
+        };
       },
-    }));
+    );
 
     return res.status(200).json({
       success: true,
