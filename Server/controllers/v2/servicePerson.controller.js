@@ -507,7 +507,6 @@ const getAllServicePersonsWithAccountDetails = async (req, res) => {
         const limit = Math.min(toPositiveInt(req.query.limit, 20), MAX_LIMIT);
         const search = clean(req.query.search);
         const role = clean(req.query.role);
-        const isActive = clean(req.query.isActive);
         const hasAccount = clean(req.query.hasAccount);
 
         // ------------------------------------------
@@ -517,10 +516,7 @@ const getAllServicePersonsWithAccountDetails = async (req, res) => {
         const query = {};
 
         if (role) query.role = role;
-
-        if (isActive === "true") query.isActive = true;
-        if (isActive === "false") query.isActive = false;
-
+        query.isActive = true;
         if (search) {
             const pattern = new RegExp(escapeRegex(search), "i");
 
