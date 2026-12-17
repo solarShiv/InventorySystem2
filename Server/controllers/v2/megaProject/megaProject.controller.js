@@ -264,6 +264,9 @@ const MEGA_PROJECT_SELECT = {
   table_configuration: true,
   table_plate: true,
   tilt_angle: true,
+  module_in_plant: true,
+  weight_per_mw_peak: true,
+  weight_for_complete_plant: true,
   created_by: true,
   updated_by: true,
   created_at: true,
@@ -282,6 +285,9 @@ const MEGA_PROJECT_REQUIRED_FIELDS = {
   pv_module_datasheet: "PV module datasheet",
   site_location: "Site location",
   tilt_angle: "Tilt angle",
+  module_in_plant: "Modules in plant",
+  weight_per_mw_peak: "Weight per MWp",
+  weight_for_complete_plant: "Weight for complete plant",
 };
 
 // Numbers are accepted for string columns (e.g. capacity: 50) and stored as text.
@@ -316,7 +322,8 @@ const isEmptyJson = (value) =>
  * Body: {
  *   name, capacity, client, consultant, epc,
  *   plant_capacity_ac, plant_capacity_dc, pv_module_datasheet,
- *   site_location, tilt_angle,              -- all required
+ *   site_location, tilt_angle, module_in_plant,
+ *   weight_per_mw_peak, weight_for_complete_plant,  -- all required
  *   table_configuration,                    -- required, JSON (array/object)
  *   table_plate                             -- optional, JSON
  * }
