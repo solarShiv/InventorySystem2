@@ -816,6 +816,11 @@ model Counter {
   updatedAt     DateTime @updatedAt
 }
 
+enum PO_Type {
+  DOMESTIC
+  IMPORT
+}
+
 model PurchaseOrder {
   id                       String                    @id @default(uuid())
   poNumber                 String                    @unique
@@ -869,6 +874,7 @@ model PurchaseOrder {
   rejectedBy               String?
   heading                  String?
   termsConditionsId        String?
+  type                     PO_Type
   damagedStock             DamagedStock[]
   payments                 Payment[]
   purchaseFollowUp         PurchaseFollowUp[]
@@ -1019,19 +1025,21 @@ model DamagedStock {
 }
 
 model PurchaseOrderBill {
-  id              String        @id @default(uuid())
-  purchaseOrderId String
-  fileName        String?
-  fileUrl         String?
-  mimeType        String?
-  challan_number  String?
-  challan_name    String?
-  challan_url     String?
-  uploadedBy      String
-  createdAt       DateTime      @default(now())
-  invoiceNumber   String?
-  vehicleNumber   String?
-  purchaseOrder   PurchaseOrder @relation(fields: [purchaseOrderId], references: [id])
+  id               String        @id @default(uuid())
+  purchaseOrderId  String
+  reg_of_transport String? // Only Import item 
+  one_time_lock    String? // Only Import item
+  fileName         String?
+  fileUrl          String?
+  mimeType         String?
+  challan_number   String?
+  challan_name     String?
+  challan_url      String?
+  uploadedBy       String
+  createdAt        DateTime      @default(now())
+  invoiceNumber    String?
+  vehicleNumber    String?
+  purchaseOrder    PurchaseOrder @relation(fields: [purchaseOrderId], references: [id])
 
   @@index([purchaseOrderId], map: "PurchaseOrderBill_purchaseOrderId_fkey")
 }

@@ -1575,6 +1575,7 @@ const createPurchaseOrder = async (req, res) => {
       otherCharges = [],
       source_po_id,
       prePoId = null,
+      type
     } = req.body;
     console.log("req ->", req.body);
     logger.error({
@@ -1626,14 +1627,19 @@ const createPurchaseOrder = async (req, res) => {
       });
     }
 
-    if (!warehouseId || !companyId || !vendorId || !gstType || !items?.length) {
+    if (!warehouseId || !companyId || !vendorId || !gstType || !items?.length || !type) {
       return res.status(400).json({
         success: false,
         message:
-          "Receiving Warheouse, Company, Vendor, GST Type & Items are required",
+          "Receiving Warheouse, Company, Vendor, GST Type, PO Type & Items are required",
       });
     }
-
+    if(!["DOMESTIC", "IMPORT"].includes(type)){
+      return res.status(400).json({
+        success:false,
+        message:"PO type only DOMESTIC OR IMPORT allow"
+      })
+    }
     if (expectedDeliveryDate) {
       const poDateOnly = new Date();
       poDateOnly.setHours(0, 0, 0, 0);
@@ -1986,6 +1992,7 @@ const createPurchaseOrder = async (req, res) => {
           vendorName: vendor.name,
           warehouseId,
           warehouseName,
+          type,
           gstType,
           gstRate: poGSTPercent,
           currency: finalCurrency,
