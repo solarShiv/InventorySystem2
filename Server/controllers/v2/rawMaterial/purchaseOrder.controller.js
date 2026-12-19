@@ -1,4 +1,5 @@
 const prisma = require("../../../config/prismaClient");
+const { Prisma, PO_Type } = require("@prisma/client");
 const Decimal = require("decimal.js");
 const Warehouse = require("../../../models/serviceInventoryModels/warehouseSchema");
 const { getGSTPercent, roundGrandTotal } = require("../../../util/poAmounts");
@@ -27,6 +28,14 @@ const getPOList = async (req, res) => {
     const company = clean(req.query.company);
     const vendor = clean(req.query.vendor);
     const itemName = clean(req.query.itemName);
+    const type = clean(req.query.type)?.toUpperCase() ?? null;
+
+    if (type && !Object.values(PO_Type).includes(type)) {
+      return res.status(400).json({
+        success: false,
+        message: `Invalid type. Allowed values: ${Object.values(PO_Type).join(", ")}`,
+      });
+    }
 
     const pageNumber = toPositiveInt(req.query.page, 1);
     const pageSize = Math.min(toPositiveInt(req.query.limit, 20), MAX_LIMIT);
@@ -37,6 +46,7 @@ const getPOList = async (req, res) => {
     if (company) where.companyName = { contains: company };
     if (vendor) where.vendorName = { contains: vendor };
     if (itemName) where.items = { some: { itemName: { contains: itemName } } };
+    if (type) where.type = type;
 
     // 1. Count + current page in parallel
     const [totalCount, poList] = await Promise.all([
@@ -58,6 +68,7 @@ const getPOList = async (req, res) => {
           foreignGrandTotal: true,
           grandTotal: true,
           status: true,
+          type: true,
           expectedDeliveryDate: true,
           source_po_id: true,
         },
@@ -175,25 +186,6 @@ const getPOList = async (req, res) => {
   }
 };
 
-
-/**
- * PUT /v2/purchase/purchase-orders/:poId
- *
- * Update a Purchase Order (v2). Differences from the v1 updatePurchaseOrder:
- *  - warehouseName is re-resolved whenever warehouseId changes, so the id and the
- *    name can never drift apart (v1 wrote only the id, which made a warehouse
- *    change look like it had not saved).
- *  - refuses to touch a PO once anything has been received: the items are replaced
- *    on update, and PurchaseOrderReceipt.purchaseOrderItemId is an optional
- *    relation, so replacing a received item would silently NULL its receipt
- *    history and reset receivedQty to 0.
- *  - totals follow createPurchaseOrder2 exactly, so an edited PO adds up the same
- *    way a new one does. v1 skipped other charges in foreignGrandTotal and added
- *    foreign-currency other charges straight into the INR subtotal unconverted.
- *  - no extra user/role lookup: tokenVerification already checked the role.
- *
- * poNumber, poDate, financialYear and status are deliberately NOT updatable here.
- */
 const updatePurchaseOrder = async (req, res) => {
   try {
     const { poId } = req.params;
@@ -618,7 +610,420 @@ const updatePurchaseOrder = async (req, res) => {
   }
 };
 
+/* ============================================================================
+ * PO IMPORT DETAILS
+ * ========================================================================== */
+
+/**
+ * Error raised for invalid client input. Carries a 400 status and, when
+ * several fields fail, the full list so the client can fix them in one go.
+ */
+class ValidationError extends Error {
+  constructor(message, errors = []) {
+    super(message);
+    this.name = "ValidationError";
+    this.statusCode = 400;
+    this.errors = errors;
+  }
+}
+
+/* ---------------------------- field parsers ------------------------------ */
+// Each parser receives (value, field) and returns the value to persist, or
+// throws a ValidationError. `undefined` (field not sent) never reaches a parser.
+
+const isBlank = (value) =>
+  value === null || (typeof value === "string" && value.trim() === "");
+
+const parseText = (value, field) => {
+  if (isBlank(value)) return null;
+  if (typeof value !== "string" && typeof value !== "number") {
+    throw new ValidationError(`${field} must be a string`);
+  }
+  return String(value).trim();
+};
+
+const parseDate = (value, field) => {
+  if (isBlank(value)) return null;
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) {
+    throw new ValidationError(`${field} must be a valid date`);
+  }
+  return date;
+};
+
+const parseAmount = (value, field) => {
+  if (isBlank(value)) return null;
+  let amount;
+  try {
+    amount = new Decimal(value);
+  } catch {
+    throw new ValidationError(`${field} must be a valid number`);
+  }
+  if (!amount.isFinite() || amount.isNegative()) {
+    throw new ValidationError(`${field} must be a non-negative number`);
+  }
+  return amount.toDecimalPlaces(2).toFixed(2);
+};
+
+const parseQuantity = (value, field) => {
+  if (isBlank(value)) return null;
+  const quantity = Number(value);
+  if (!Number.isInteger(quantity) || quantity < 0) {
+    throw new ValidationError(`${field} must be a non-negative integer`);
+  }
+  return quantity;
+};
+
+/** Keys required on every container_details entry. */
+const CONTAINER_KEYS = Object.freeze(["container_no", "seal_no"]);
+
+/** A container / seal number: a non-blank string or a finite number. */
+const parseContainerValue = (value) => {
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  if (typeof value === "string" && value.trim()) return value.trim();
+  return undefined;
+};
+
+/**
+ * container_details: array of `{ container_no, seal_no }`, sent either as an
+ * array or as its JSON string. Unknown keys are dropped.
+ *
+ * @example [{ "container_no": 1, "seal_no": 12 }, { "container_no": 3, "seal_no": 22 }]
+ */
+const parseContainerDetails = (value, field) => {
+  if (isBlank(value)) return null;
+
+  let containers = value;
+  if (typeof containers === "string") {
+    try {
+      containers = JSON.parse(containers);
+    } catch {
+      throw new ValidationError(`${field} must be valid JSON`);
+    }
+  }
+
+  if (!Array.isArray(containers)) {
+    throw new ValidationError(`${field} must be an array of containers`);
+  }
+
+  return containers.map((container, index) => {
+    if (!container || typeof container !== "object" || Array.isArray(container)) {
+      throw new ValidationError(`${field}[${index}] must be an object`);
+    }
+
+    const entry = {};
+    for (const key of CONTAINER_KEYS) {
+      const parsed = parseContainerValue(container[key]);
+      if (parsed === undefined) {
+        throw new ValidationError(`${field}[${index}].${key} is required`);
+      }
+      entry[key] = parsed;
+    }
+    return entry;
+  });
+};
+
+/* --------------------------- field definitions --------------------------- */
+
+/** Document references — stored as plain strings (URL / path), not uploads. */
+const IMPORT_DOCUMENT_FIELDS = Object.freeze([
+  "commercial_invoice_doc",
+  "country_origin_doc",
+  "packeging_list_doc",
+  "house_bill_of_loading",
+  "malter_bill_of_loading",
+  "hss_aggrement_doc", // HSS third party
+  "hss_invoice_doc", // HSS third party
+  "hss_insurance_doc", // HSS third party
+  "space_cert_doc", // MOOWR
+  "authority_letter_doc", // MOOWR
+  "re_letter_doc", // MOOWR
+  "transit_insurance_doc",
+  "out_of_charge_copy_doc",
+  "e_gate_pass_doc",
+  "custome_permission_doc",
+  "e_way_bill_doc",
+  "lr_copy_doc",
+  "lr_receiving_copy_doc",
+]);
+
+/** Writable po_import_detail columns mapped to the parser that sanitises them. */
+const IMPORT_DETAIL_FIELD_PARSERS = Object.freeze({
+  ...Object.fromEntries(IMPORT_DOCUMENT_FIELDS.map((field) => [field, parseText])),
+
+  commercial_invoice_no: parseText,
+  commercial_invoice_date: parseDate,
+  commodity_discription: parseText,
+  quantity: parseQuantity,
+  unit: parseText,
+  hbl_no: parseText,
+  hbl_date: parseDate,
+  mbl_no: parseText,
+  mbl_date: parseDate,
+  boe_no: parseText,
+  boe_date: parseDate,
+  ass_value: parseText,
+  bcd_amount: parseAmount,
+  gst_amount: parseAmount,
+  sws_amount: parseAmount,
+  e_way_bill: parseText,
+  container_details: parseContainerDetails,
+});
+
+/**
+ * Builds the Prisma `data` payload from the request body. Only whitelisted
+ * fields are picked; every field is validated and all failures are reported
+ * together.
+ *
+ * @param {Record<string, unknown>} body
+ * @returns {Record<string, unknown>}
+ * @throws {ValidationError}
+ */
+const buildImportDetailData = (body) => {
+  const data = {};
+  const errors = [];
+
+  for (const [field, parse] of Object.entries(IMPORT_DETAIL_FIELD_PARSERS)) {
+    if (body[field] === undefined) continue;
+    try {
+      const value = parse(body[field], field);
+      // Prisma rejects a bare `null` on Json columns; DbNull stores SQL NULL.
+      data[field] =
+        field === "container_details" && value === null ? Prisma.DbNull : value;
+    } catch (error) {
+      if (!(error instanceof ValidationError)) throw error;
+      errors.push({ field, message: error.message });
+    }
+  }
+
+  if (errors.length) {
+    throw new ValidationError("Invalid import details", errors);
+  }
+  return data;
+};
+
+/* ------------------------------- handler --------------------------------- */
+
+/**
+ * POST — create the import details record for a purchase order.
+ *
+ * Body: `purchase_order_id` (required) plus any po_import_detail field.
+ * Document fields take string references, not files.
+ *
+ * Responses: 201 created · 400 invalid input · 401 no user ·
+ *            404 purchase order not found · 500 server error
+ */
+const insertImportDetails = async (req, res) => {
+  try {
+    const userId = req.user?.id;
+    if (!userId) {
+      return res.status(401).json({ success: false, message: "User not found" });
+    }
+
+    const body = req.body ?? {};
+    const purchaseOrderId = clean(body.purchase_order_id);
+    if (!purchaseOrderId) {
+      throw new ValidationError("purchase_order_id is required", [
+        { field: "purchase_order_id", message: "purchase_order_id is required" },
+      ]);
+    }
+
+    const data = buildImportDetailData(body);
+
+    const purchaseOrder = await prisma.purchaseOrder.findUnique({
+      where: { id: purchaseOrderId },
+      select: { 
+        id: true,
+        type:true
+       },
+    });
+    if (!purchaseOrder) {
+      return res
+        .status(404)
+        .json({ success: false, message: "Purchase order not found" });
+    }
+    if (purchaseOrder && purchaseOrder.type !=="IMPORT") {
+      return res
+        .status(404)
+        .json({ success: false, message: "Document insert not allow in the domestic PO" });
+    }
+    const importDetail = await prisma.po_import_detail.create({
+      data: {
+        ...data,
+        purchase_order_id: purchaseOrder.id,
+        created_by: userId,
+      },
+    });
+
+    return res.status(201).json({
+      success: true,
+      message: "Import details saved successfully",
+      data: importDetail,
+    });
+  } catch (error) {
+    if (error instanceof ValidationError) {
+      return res.status(error.statusCode).json({
+        success: false,
+        message: error.message,
+        errors: error.errors,
+      });
+    }
+
+    console.error("[insertImportDetails]", error);
+    return res.status(500).json({
+      success: false,
+      message: "Server error while saving import details",
+    });
+  }
+};
+
+/**
+ * PUT — partially update an import details record.
+ *
+ * Params: `importDetailId`.
+ * Body: any po_import_detail field. Only the fields sent are changed; send
+ * `null` or `""` to clear one. `purchase_order_id` cannot be changed.
+ * Document fields take string references, not files.
+ *
+ * Responses: 200 updated · 400 invalid input · 401 no user ·
+ *            404 import details not found · 500 server error
+ */
+const updateImportDetails = async (req, res) => {
+  try {
+    const userId = req.user?.id;
+    if (!userId) {
+      return res.status(401).json({ success: false, message: "User not found" });
+    }
+
+    const importDetailId = clean(req.params.importDetailId);
+    if (!importDetailId) {
+      throw new ValidationError("importDetailId is required", [
+        { field: "importDetailId", message: "importDetailId is required" },
+      ]);
+    }
+
+    const data = buildImportDetailData(req.body ?? {});
+    if (!Object.keys(data).length) {
+      throw new ValidationError("No fields to update");
+    }
+
+    const existing = await prisma.po_import_detail.findUnique({
+      where: { id: importDetailId },
+      select: { id: true },
+    });
+    if (!existing) {
+      return res
+        .status(404)
+        .json({ success: false, message: "Import details not found" });
+    }
+
+    const importDetail = await prisma.po_import_detail.update({
+      where: { id: existing.id },
+      data: {
+        ...data,
+        updated_by: userId,
+      },
+    });
+
+    return res.status(200).json({
+      success: true,
+      message: "Import details updated successfully",
+      data: importDetail,
+    });
+  } catch (error) {
+    if (error instanceof ValidationError) {
+      return res.status(error.statusCode).json({
+        success: false,
+        message: error.message,
+        errors: error.errors,
+      });
+    }
+
+    console.error("[updateImportDetails]", error);
+    return res.status(500).json({
+      success: false,
+      message: "Server error while updating import details",
+    });
+  }
+};
+
+/**
+ * GET — list the import details records of a purchase order, newest first.
+ *
+ * Params: `poId`.
+ * Each record includes the creator's and last updater's id and name.
+ *
+ * Responses: 200 list (empty when none saved yet) · 400 missing poId ·
+ *            404 purchase order not found · 500 server error
+ */
+const getImportDetailsByPO = async (req, res) => {
+  try {
+    const purchaseOrderId = clean(req.params.poId);
+    if (!purchaseOrderId) {
+      throw new ValidationError("poId is required", [
+        { field: "poId", message: "poId is required" },
+      ]);
+    }
+
+    const userSummary = { select: { id: true, name: true } };
+
+    const purchaseOrder = await prisma.purchaseOrder.findUnique({
+      where: { id: purchaseOrderId },
+      select: {
+        id: true,
+        type: true,
+        poImportDetails: {
+          orderBy: [{ created_at: "desc" }, { id: "desc" }],
+          include: {
+            po_import_created_by: userSummary,
+            po_import_updated_by: userSummary,
+          },
+        },
+      },
+    });
+    if (!purchaseOrder) {
+      return res
+        .status(404)
+        .json({ success: false, message: "Purchase order not found" });
+    }
+
+    const data = purchaseOrder.poImportDetails.map(
+      ({ po_import_created_by, po_import_updated_by, ...detail }) => ({
+        ...detail,
+        created_by_user: po_import_created_by,
+        updated_by_user: po_import_updated_by,
+      }),
+    );
+
+    return res.status(200).json({
+      success: true,
+      message: data.length
+        ? "Import details fetched successfully"
+        : "No import details found for this purchase order",
+      purchase_order: { id: purchaseOrder.id, type: purchaseOrder.type },
+      data,
+    });
+  } catch (error) {
+    if (error instanceof ValidationError) {
+      return res.status(error.statusCode).json({
+        success: false,
+        message: error.message,
+        errors: error.errors,
+      });
+    }
+
+    console.error("[getImportDetailsByPO]", error);
+    return res.status(500).json({
+      success: false,
+      message: "Server error while fetching import details",
+    });
+  }
+};
+
 module.exports = {
   getPOList,
   updatePurchaseOrder,
+  insertImportDetails,
+  updateImportDetails,
+  getImportDetailsByPO,
 };

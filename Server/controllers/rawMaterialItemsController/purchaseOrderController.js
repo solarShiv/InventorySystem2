@@ -3383,6 +3383,7 @@ const getPOList = async (req, res) => {
       company,
       vendor,
       itemName,
+      type,
       page = 1,
       limit = 20,
     } = req.query;
@@ -3390,6 +3391,17 @@ const getPOList = async (req, res) => {
     const pageNumber = Math.max(parseInt(page), 1);
     const pageSize = Math.max(parseInt(limit), 1);
     const skip = (pageNumber - 1) * pageSize;
+
+    // PO type filter (PO_Type enum): DOMESTIC | IMPORT, case-insensitive
+    const PO_TYPES = ["DOMESTIC", "IMPORT"];
+    const poType =
+      typeof type === "string" && type.trim() ? type.trim().toUpperCase() : null;
+    if (poType && !PO_TYPES.includes(poType)) {
+      return res.status(400).json({
+        success: false,
+        message: `Invalid type. Allowed values: ${PO_TYPES.join(", ")}`,
+      });
+    }
 
     const userId = req.user?.id;
 
@@ -3427,6 +3439,8 @@ const getPOList = async (req, res) => {
             },
           },
         },
+
+        poType && { type: poType },
       ].filter(Boolean), // 🔑 remove undefined filters
     };
 
@@ -3451,6 +3465,7 @@ const getPOList = async (req, res) => {
         foreignGrandTotal: true,
         grandTotal: true,
         status: true,
+        type:true,
         expectedDeliveryDate: true,
         source_po_id:true,
         // ✅ Transfer links: resalePos = POs created OUT of this one (so this

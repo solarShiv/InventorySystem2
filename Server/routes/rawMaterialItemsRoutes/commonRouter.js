@@ -286,4 +286,6 @@ router.get("/payments/dashboard", commonController.getAdvancePaymentDashboard);
 router.get("/payments/advance/unsettled", commonController.getAdvancePaymentWithoutMaterial);
 router.get("/purchase-orders/receiving/report", commonController.exportPOReceivingReport);
 router.post("/uploadFile",  multerUpload(`directIssueItem`, [{ name: "file", maxCount: 1 }]), commonController.uploadFile);
+router.post("/uploadPOFile",  multerUpload("purchaseOrder/importDoc", [{ name: "file", maxCount: 1 }]), commonController.uploadFile);
+
 module.exports = router;
