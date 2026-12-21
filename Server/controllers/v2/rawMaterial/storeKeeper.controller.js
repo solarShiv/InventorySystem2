@@ -322,7 +322,7 @@ const purchaseOrderReceivingBill = async (req, res) => {
     let importDetail = null;
     if (po.type === "IMPORT") {
       const boeNo =
-        String(req.body.boeNo ?? req.body.boe_no ?? "").trim() || null;
+        String(req.body.boeNo ?? "").trim() || null;
       if (!boeNo) {
         throw new AppError(400, "boeNo is required to receive an import PO.");
       }
