@@ -598,6 +598,12 @@ const getPendingPOsForReceiving = async (req, res) => {
   try {
     const warehouseId = req.user.warehouseId;
 
+    // Optional search by Bill of Entry number (partial match, import POs only)
+    const boeNo =
+      typeof req.query.boeNo === "string" && req.query.boeNo.trim()
+        ? req.query.boeNo.trim()
+        : null;
+
     // 1️⃣ Fetch POs with all items
     const pos = await prisma.purchaseOrder.findMany({
       where: {
@@ -605,9 +611,17 @@ const getPendingPOsForReceiving = async (req, res) => {
         status: {
           notIn: ["Cancelled", "Received", "Admin_Rejected"],
         },
+        ...(boeNo && {
+          poImportDetails: { some: { boe_no: { contains: boeNo } } },
+        }),
       },
       include: {
         items: true,
+        // All import details (BOE records) of the PO, newest first.
+        // Empty for domestic POs.
+        poImportDetails: {
+          orderBy: { created_at: "desc" },
+        },
       },
       orderBy: {
         poDate: "desc",
@@ -671,6 +685,9 @@ const getPendingPOsForReceiving = async (req, res) => {
           status: po.status,
           approvalStatus: po.approvalStatus,
           source_po_id: po.source_po_id,
+          type: po.type,
+          // Full po_import_detail records (BOE, invoice, docs, containers…)
+          importDetails: po.poImportDetails,
           // true on the PO that was transferred away (the source side).
           is_transfer: transferredTo.length > 0,
           transferredTo,

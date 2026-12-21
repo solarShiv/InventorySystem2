@@ -141,11 +141,3 @@ app.use("/contractor", contractorRouter);
 app.use("/equipment", equipmentRouter);
 app.use("/direct-item-issue-approval", directItemIssueApprovalRouter);
 app.use("/temp", tempRouter);
-
-
-// require("./helpers/whatsapp/whatsappCron");
-
-// Start the server
-// app.listen(PORT, () => {
-//   console.log(`✅ Server running at port: ${PORT}`);
-// });
