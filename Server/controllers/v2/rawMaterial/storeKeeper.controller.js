@@ -104,9 +104,22 @@ const matchSourceItems = (lines, sourcePo) => {
         `Unit of ${l.itemName} differs between this PO and source PO ${sourcePo.poNumber}.`,
       );
     }
-    l.sourceItems = matches;
+    // The same item can appear on several lines (e.g. "safety jacket" twice
+    // with different itemDetail). Try the source row that mirrors this line
+    // first (same itemDetail, then same ordered qty), the rest after it.
+    const detail = normDetail(l.poItem?.itemDetail);
+    const qty = Number(l.poItem?.quantity || 0);
+    const score = (s) =>
+      (normDetail(s.itemDetail) === detail ? 2 : 0) +
+      (Math.abs(Number(s.quantity || 0) - qty) <= QTY_EPSILON ? 1 : 0);
+    l.sourceItems = [...matches].sort((a, b) => score(b) - score(a));
   }
 };
+
+const normDetail = (v) =>
+  String(v ?? "")
+    .trim()
+    .toLowerCase();
 
 /**
  * Rule 2 (same or different warehouse): goods arrive once, so receiving this
@@ -117,14 +130,21 @@ const matchSourceItems = (lines, sourcePo) => {
  *  - partially pending                -> ask the user to split the receipt
  */
 const planSourceReceive = (lines, sourcePo) => {
+  // Qty already allocated to each source row by earlier lines of this receipt,
+  // so two lines with the same item never claim the same pending qty twice.
+  const allocated = new Map();
+  const freeOf = (s) =>
+    Number(s.quantity || 0) -
+    Number(s.receivedQty || 0) -
+    (allocated.get(s.id) || 0);
+
   for (const l of lines) {
     l.stockMode = STOCK_MODE.ADD;
     l.sourceAllocations = [];
     if (l.goodQty <= 0) continue;
 
     const pending = l.sourceItems.reduce(
-      (sum, s) =>
-        sum + Math.max(0, Number(s.quantity || 0) - Number(s.receivedQty || 0)),
+      (sum, s) => sum + Math.max(0, freeOf(s)),
       0,
     );
 
@@ -144,10 +164,11 @@ const planSourceReceive = (lines, sourcePo) => {
     let left = l.goodQty;
     for (const s of l.sourceItems) {
       if (left <= QTY_EPSILON) break;
-      const free = Number(s.quantity || 0) - Number(s.receivedQty || 0);
+      const free = freeOf(s);
       if (free <= QTY_EPSILON) continue;
       const qty = Math.min(free, left);
       l.sourceAllocations.push({ sourceItem: s, qty });
+      allocated.set(s.id, (allocated.get(s.id) || 0) + qty);
       left -= qty;
     }
   }
