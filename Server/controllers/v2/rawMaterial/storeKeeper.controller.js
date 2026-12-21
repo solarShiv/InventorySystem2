@@ -277,15 +277,8 @@ const purchaseOrderReceivingBill = async (req, res) => {
     }
 
     // ================= INVOICE AND / OR CHALLAN =================
-    // Goods may arrive against a tax invoice, against a delivery challan, or
-    // against both together - but at least one of them, and each uploaded
-    // document must carry its own number.
-    if (!billFile && !challanFile) {
-      throw new AppError(
-        400,
-        "An invoice file (billFile) or a challan file (challanFile) is required.",
-      );
-    }
+    // Each uploaded document must carry its own number. Whether a document is
+    // required at all depends on the PO type (checked after the PO is loaded).
     if (billFile && !invoiceNumber) {
       throw new AppError(400, "invoiceNumber is required with InvoiceFile.");
     }
@@ -316,11 +309,22 @@ const purchaseOrderReceivingBill = async (req, res) => {
       throw new AppError(409, `PO already ${po.status}.`);
     }
 
+    // ================= DOCUMENT REQUIRED? =================
+    // Domestic PO: goods arrive against a tax invoice, a delivery challan, or
+    // both - at least one file is required.
+    // Import PO: the BOE number alone is enough; invoice / challan are optional.
+    const isImport = po.type === "IMPORT";
+    if (!isImport && !billFile && !challanFile) {
+      throw new AppError(
+        400,
+        "An invoice file (billFile) or a challan file (challanFile) is required.",
+      );
+    }
+
     // ================= IMPORT PO: BOE (Bill of Entry) =================
-    // An import PO is received against one of its BOE records, together with
-    // the invoice and / or challan checked above.
+    // An import PO is always received against one of its BOE records.
     let importDetail = null;
-    if (po.type === "IMPORT") {
+    if (isImport) {
       const boeNo =
         String(req.body.boeNo ?? "").trim() || null;
       if (!boeNo) {
@@ -379,8 +383,11 @@ const purchaseOrderReceivingBill = async (req, res) => {
         challanNumber,
       });
 
-      // 1. Bill (invoice file + number and / or challan file)
-      await tx.purchaseOrderBill.create({
+      // 1. Bill (invoice file + number and / or challan file). An import PO
+      //    received on BOE alone has no document, so no bill row is created.
+      const hasDoc =
+        billFile || challanFile || invoiceNumber || challanNumber;
+      if (hasDoc) await tx.purchaseOrderBill.create({
         data: {
           purchaseOrderId,
           invoiceNumber,
