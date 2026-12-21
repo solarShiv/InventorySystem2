@@ -956,16 +956,19 @@ model PurchaseOrderReceipt {
   debitNoteId         String?
   invoiceNumber       String?
   vehicleNumber       String?
+  po_import_detail_id String?
   user                User?              @relation(fields: [createdBy], references: [id])
   debitNote           DebitNote?         @relation(fields: [debitNoteId], references: [id])
   purchaseOrder       PurchaseOrder?     @relation("PO_Receipts", fields: [purchaseOrderId], references: [id])
   purchaseOrderItem   PurchaseOrderItem? @relation("Item_Receipts", fields: [purchaseOrderItemId], references: [id])
   returnToVendor      ReturnToVendor[]
+  po_import_detail    po_import_detail?  @relation(fields: [po_import_detail_id], references: [id])
 
   @@index([createdBy], map: "PurchaseOrderReceipt_createdBy_fkey")
   @@index([debitNoteId], map: "PurchaseOrderReceipt_debitNoteId_fkey")
   @@index([purchaseOrderId], map: "PurchaseOrderReceipt_purchaseOrderId_fkey")
   @@index([purchaseOrderItemId], map: "PurchaseOrderReceipt_purchaseOrderItemId_fkey")
+  @@index([po_import_detail_id])
   @@index([receivedDate])
 }
 
@@ -1070,27 +1073,29 @@ model po_import_detail {
 
   commercial_invoice_no   String?
   commercial_invoice_date DateTime?
-  commodity_discription   String?       @db.Text
+  commodity_discription   String?                @db.Text
   quantity                Int?
   unit                    String?
   hbl_no                  String?
   hbl_date                DateTime?
   mbl_no                  String?
   mbl_date                DateTime?
-  boe_no                  String?
+  boe_no                  String                 @unique
   boe_date                DateTime?
   ass_value               String?
-  bcd_amount              Decimal?      @db.Decimal(12, 2)
-  gst_amount              Decimal?      @db.Decimal(12, 2)
-  sws_amount              Decimal?      @db.Decimal(12, 2)
+  bcd_amount              Decimal?               @db.Decimal(12, 2)
+  gst_amount              Decimal?               @db.Decimal(12, 2)
+  sws_amount              Decimal?               @db.Decimal(12, 2)
   e_way_bill              String?
   created_by              String
   updated_by              String?
-  created_at              DateTime      @default(now())
-  updated_at              DateTime      @updatedAt
-  purchase_order          PurchaseOrder @relation(fields: [purchase_order_id], references: [id])
-  po_import_created_by    User?         @relation("po_import_created_by", fields: [created_by], references: [id])
-  po_import_updated_by    User?         @relation("po_import_updated_by", fields: [updated_by], references: [id])
+  created_at              DateTime               @default(now())
+  updated_at              DateTime               @updatedAt
+  purchase_order          PurchaseOrder          @relation(fields: [purchase_order_id], references: [id])
+  po_import_created_by    User?                  @relation("po_import_created_by", fields: [created_by], references: [id])
+  po_import_updated_by    User?                  @relation("po_import_updated_by", fields: [updated_by], references: [id])
+  po_receipts             PurchaseOrderReceipt[]
+  @@unique([purchase_order_id,boe_no])
 }
 
 model DebitNote {

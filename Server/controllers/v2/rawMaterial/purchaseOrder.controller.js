@@ -804,14 +804,30 @@ const buildImportDetailData = (body) => {
 
 /* ------------------------------- handler --------------------------------- */
 
+/** True when Prisma rejected a write on a unique constraint (e.g. boe_no). */
+const isUniqueViolation = (error) =>
+  error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002";
+
+/** 409 response for a boe_no that another import details record already uses. */
+const sendDuplicateBoe = (res, boeNo) =>
+  res.status(409).json({
+    success: false,
+    message: boeNo
+      ? `BOE number ${boeNo} already exists`
+      : "BOE number already exists",
+    errors: [{ field: "boe_no", message: "boe_no already exists" }],
+  });
+
 /**
  * POST — create the import details record for a purchase order.
  *
- * Body: `purchase_order_id` (required) plus any po_import_detail field.
+ * Body: `purchase_order_id` and `boe_no` (both required) plus any
+ * po_import_detail field. `boe_no` must be unique across all records.
  * Document fields take string references, not files.
  *
  * Responses: 201 created · 400 invalid input · 401 no user ·
- *            404 purchase order not found · 500 server error
+ *            404 purchase order not found · 409 duplicate boe_no ·
+ *            500 server error
  */
 const insertImportDetails = async (req, res) => {
   try {
@@ -822,13 +838,28 @@ const insertImportDetails = async (req, res) => {
 
     const body = req.body ?? {};
     const purchaseOrderId = clean(body.purchase_order_id);
+
+    const requiredErrors = [];
     if (!purchaseOrderId) {
-      throw new ValidationError("purchase_order_id is required", [
-        { field: "purchase_order_id", message: "purchase_order_id is required" },
-      ]);
+      requiredErrors.push({
+        field: "purchase_order_id",
+        message: "purchase_order_id is required",
+      });
+    }
+    if (isBlank(body.boe_no) || body.boe_no === undefined) {
+      requiredErrors.push({ field: "boe_no", message: "boe_no is required" });
+    }
+    if (requiredErrors.length) {
+      throw new ValidationError("Required fields are missing", requiredErrors);
     }
 
     const data = buildImportDetailData(body);
+
+    const duplicate = await prisma.po_import_detail.findUnique({
+      where: { boe_no: data.boe_no },
+      select: { id: true },
+    });
+    if (duplicate) return sendDuplicateBoe(res, data.boe_no);
 
     const purchaseOrder = await prisma.purchaseOrder.findUnique({
       where: { id: purchaseOrderId },
@@ -869,6 +900,9 @@ const insertImportDetails = async (req, res) => {
       });
     }
 
+    // Unique boe_no hit by a concurrent request after the duplicate check.
+    if (isUniqueViolation(error)) return sendDuplicateBoe(res);
+
     console.error("[insertImportDetails]", error);
     return res.status(500).json({
       success: false,
@@ -882,11 +916,13 @@ const insertImportDetails = async (req, res) => {
  *
  * Params: `importDetailId`.
  * Body: any po_import_detail field. Only the fields sent are changed; send
- * `null` or `""` to clear one. `purchase_order_id` cannot be changed.
+ * `null` or `""` to clear one, except `boe_no`, which cannot be cleared and
+ * must stay unique. `purchase_order_id` cannot be changed.
  * Document fields take string references, not files.
  *
  * Responses: 200 updated · 400 invalid input · 401 no user ·
- *            404 import details not found · 500 server error
+ *            404 import details not found · 409 duplicate boe_no ·
+ *            500 server error
  */
 const updateImportDetails = async (req, res) => {
   try {
@@ -902,19 +938,38 @@ const updateImportDetails = async (req, res) => {
       ]);
     }
 
-    const data = buildImportDetailData(req.body ?? {});
+    const body = req.body ?? {};
+    // boe_no is required on the record: it may be changed, never cleared.
+    if (body.boe_no !== undefined && isBlank(body.boe_no)) {
+      throw new ValidationError("boe_no cannot be empty", [
+        { field: "boe_no", message: "boe_no cannot be empty" },
+      ]);
+    }
+
+    const data = buildImportDetailData(body);
     if (!Object.keys(data).length) {
       throw new ValidationError("No fields to update");
     }
 
-    const existing = await prisma.po_import_detail.findUnique({
-      where: { id: importDetailId },
-      select: { id: true },
-    });
+    const [existing, boeOwner] = await Promise.all([
+      prisma.po_import_detail.findUnique({
+        where: { id: importDetailId },
+        select: { id: true },
+      }),
+      data.boe_no
+        ? prisma.po_import_detail.findUnique({
+            where: { boe_no: data.boe_no },
+            select: { id: true },
+          })
+        : null,
+    ]);
     if (!existing) {
       return res
         .status(404)
         .json({ success: false, message: "Import details not found" });
+    }
+    if (boeOwner && boeOwner.id !== existing.id) {
+      return sendDuplicateBoe(res, data.boe_no);
     }
 
     const importDetail = await prisma.po_import_detail.update({
@@ -938,6 +993,9 @@ const updateImportDetails = async (req, res) => {
         errors: error.errors,
       });
     }
+
+    // Unique boe_no hit by a concurrent request after the duplicate check.
+    if (isUniqueViolation(error)) return sendDuplicateBoe(res);
 
     console.error("[updateImportDetails]", error);
     return res.status(500).json({
