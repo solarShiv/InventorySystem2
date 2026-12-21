@@ -316,6 +316,35 @@ const purchaseOrderReceivingBill = async (req, res) => {
       throw new AppError(409, `PO already ${po.status}.`);
     }
 
+    // ================= IMPORT PO: BOE (Bill of Entry) =================
+    // An import PO is received against one of its BOE records, together with
+    // the invoice and / or challan checked above.
+    let importDetail = null;
+    if (po.type === "IMPORT") {
+      const boeNo =
+        String(req.body.boeNo ?? req.body.boe_no ?? "").trim() || null;
+      if (!boeNo) {
+        throw new AppError(400, "boeNo is required to receive an import PO.");
+      }
+
+      // boe_no is unique, so look it up on its own first, then check it
+      // belongs to this PO.
+      importDetail = await prisma.po_import_detail.findUnique({
+        where: { boe_no: boeNo },
+        select: { id: true, boe_no: true, purchase_order_id: true },
+      });
+
+      if (!importDetail) {
+        throw new AppError(404, `BOE ${boeNo} does not exist.`);
+      }
+      if (importDetail.purchase_order_id !== po.id) {
+        throw new AppError(
+          400,
+          `BOE ${boeNo} does not belong to PO ${po.poNumber}.`,
+        );
+      }
+    }
+
     // ================= DUPLICATE INVOICE / CHALLAN =================
     await assertReceivingDocsNotDuplicate(prisma, po, {
       invoiceNumber,
@@ -385,6 +414,7 @@ const purchaseOrderReceivingBill = async (req, res) => {
           remarks: l.remarks,
           createdBy: userId,
           receivedDate,
+          po_import_detail_id: importDetail?.id ?? null,
         })),
       });
 
@@ -576,11 +606,19 @@ const purchaseOrderReceivingBill = async (req, res) => {
           action: "RECEIVE_PO",
           performedBy: userId,
           oldValue: po,
-          newValue: { receiptResults: results, source: sourceInfo },
+          newValue: {
+            receiptResults: results,
+            source: sourceInfo,
+            boeNo: importDetail?.boe_no ?? null,
+          },
         },
       });
 
-      return { items: results, source: sourceInfo };
+      return {
+        items: results,
+        source: sourceInfo,
+        boeNo: importDetail?.boe_no ?? null,
+      };
     }, TX_OPTIONS);
 
     // MySQL committed — only now touch Mongo stock (never throws).

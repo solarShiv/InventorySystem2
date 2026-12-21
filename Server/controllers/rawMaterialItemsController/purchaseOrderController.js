@@ -1439,20 +1439,26 @@ const getItemsList = async (req, res) => {
       select: {
         id: true,
         name: true,
+        description: true,
       },
     });
 
     const formattedMySQL = mysqlItems.map((item) => ({
       id: item.id,
       name: item.name,
+      description: item.description || "",
       source: "mysql",
     }));
 
-    const mongoItems = await SystemItem.find({}, { itemName: 1 }).lean();
+    const mongoItems = await SystemItem.find(
+      {},
+      { itemName: 1, description: 1 },
+    ).lean();
 
     const formattedMongo = mongoItems.map((item) => ({
       id: item._id.toString(),
       name: item.itemName,
+      description: item.description || "",
       source: "mongo",
     }));
 
