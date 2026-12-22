@@ -6970,7 +6970,18 @@ const VENDOR_BUY_ITEM_CATEGORIES = ["Long", "Flat"];
 const VENDOR_CATEGORIES = ["Manufacture", "Trader"];
 
 // Returns an error message if any vendor enum field has an invalid value
-const validateVendorEnums = ({ authorization_status, buy_item_category, category }) => {
+const VENDOR_TYPES = ["DOMESTIC", "IMPORT"]; // PO_Type enum
+
+/** Normalises a vendor type ("import" -> "IMPORT"); undefined when not sent. */
+const normVendorType = (type) =>
+  type === undefined || type === null || String(type).trim() === ""
+    ? undefined
+    : String(type).trim().toUpperCase();
+
+const validateVendorEnums = ({ authorization_status, buy_item_category, category, type }) => {
+  if (type !== undefined && !VENDOR_TYPES.includes(type)) {
+    return `Invalid type. Allowed: ${VENDOR_TYPES.join(", ")}`;
+  }
   if (authorization_status && !VENDOR_AUTHORIZATION_STATUSES.includes(authorization_status)) {
     return `Invalid authorization_status. Allowed: ${VENDOR_AUTHORIZATION_STATUSES.join(", ")}`;
   }
@@ -7015,7 +7026,10 @@ const createVendor = async (req, res) => {
       authorization_status,
       buy_item_category,
       category,
+      register_no,
+      swift_code,
     } = req.body;
+    const type = normVendorType(req.body.type);
 
     const performedBy = req.user?.id;
 
@@ -7073,10 +7087,19 @@ const createVendor = async (req, res) => {
       balanceSheetUrl = toUploadUrl(file);
     }
 
+    if (!type) {
+      uploadedFiles.forEach((p) => fs.existsSync(p) && fs.unlinkSync(p));
+      return res.status(400).json({
+        success: false,
+        message: `type is required. Allowed: ${VENDOR_TYPES.join(", ")}`,
+      });
+    }
+
     const enumError = validateVendorEnums({
       authorization_status,
       buy_item_category,
       category,
+      type,
     });
     if (enumError) {
       uploadedFiles.forEach((p) => fs.existsSync(p) && fs.unlinkSync(p));
@@ -7467,6 +7490,11 @@ const createVendor = async (req, res) => {
           ...(authorization_status && { authorization_status }),
           buy_item_category: buy_item_category || null,
           category: category || null,
+          type,
+          register_no: register_no ? String(register_no).trim() : null,
+          swift_code: swift_code
+            ? String(swift_code).trim().toUpperCase()
+            : null,
           bg_document: bgDocumentUrl,
           balance_sheet: balanceSheetUrl,
           createdBy: performedBy,
@@ -7547,6 +7575,9 @@ const getVendorById = async (req, res) => {
         authorization_status: true,
         buy_item_category: true,
         category: true,
+        register_no: true,
+        swift_code: true,
+        type: true,
         bg_document: true,
         balance_sheet: true,
       },
@@ -7623,7 +7654,10 @@ const updateVendor = async (req, res) => {
       authorization_status,
       buy_item_category,
       category,
+      register_no,
+      swift_code,
     } = req.body;
+    const type = normVendorType(req.body.type);
 
     const existingVendor = await prisma.vendor.findUnique({ where: { id } });
     if (!existingVendor) {
@@ -7634,6 +7668,7 @@ const updateVendor = async (req, res) => {
       authorization_status,
       buy_item_category,
       category,
+      type,
     });
     if (enumError) {
       throw Object.assign(new Error(enumError), { statusCode: 400 });
@@ -8008,6 +8043,11 @@ const updateVendor = async (req, res) => {
       ...(authorization_status && { authorization_status }),
       ...(buy_item_category && { buy_item_category }),
       ...(category && { category }),
+      ...(type && { type }),
+      ...(register_no && { register_no: String(register_no).trim() }),
+      ...(swift_code && {
+        swift_code: String(swift_code).trim().toUpperCase(),
+      }),
     };
 
     // Keep track of what old file to remove only AFTER success

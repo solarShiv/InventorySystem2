@@ -740,6 +740,7 @@ model Vendor {
   name                 String
   email                String?
   gstNumber            String?
+  register_no          String?
   address              String?
   city                 String?
   state                String?
@@ -758,6 +759,8 @@ model Vendor {
   accountNumber        String?
   bankName             String?
   ifscCode             String?
+  swift_code           String?
+  type                 PO_Type
   vendorAadhaar        String?
   vendorPanCard        String?
   aadhaarUrl           String?
