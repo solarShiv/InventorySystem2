@@ -735,6 +735,8 @@ const IMPORT_DOCUMENT_FIELDS = Object.freeze([
   "hss_aggrement_doc", // HSS third party
   "hss_invoice_doc", // HSS third party
   "hss_insurance_doc", // HSS third party
+  "hss_sales_letter", // HSS third party
+  "hss_purchase_letter", // HSS third party
   "space_cert_doc", // MOOWR
   "authority_letter_doc", // MOOWR
   "re_letter_doc", // MOOWR

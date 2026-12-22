@@ -1057,9 +1057,11 @@ model po_import_detail {
   house_bill_of_loading  String?
   malter_bill_of_loading String?
   container_details      Json?
-  hss_aggrement_doc      String? // HSS Thrid party
-  hss_invoice_doc        String? // HSS Thrid party
-  hss_insurance_doc      String? // HSS Thrid party
+  hss_aggrement_doc      String? // HSS Thrid party (single)
+  hss_invoice_doc        String? // HSS Thrid party (single)
+  hss_insurance_doc      String? // HSS Thrid party (single)
+  hss_sales_letter       String? // HSS Thrid party (Multi)
+  hss_purchase_letter    String? // HSS Thrid party (Multi)
   space_cert_doc         String? // moowr docs
   authority_letter_doc   String? // moowr docs
   re_letter_doc          String? // moowr docs
@@ -1095,7 +1097,8 @@ model po_import_detail {
   po_import_created_by    User?                  @relation("po_import_created_by", fields: [created_by], references: [id])
   po_import_updated_by    User?                  @relation("po_import_updated_by", fields: [updated_by], references: [id])
   po_receipts             PurchaseOrderReceipt[]
-  @@unique([purchase_order_id,boe_no])
+
+  @@unique([purchase_order_id, boe_no])
 }
 
 model DebitNote {
