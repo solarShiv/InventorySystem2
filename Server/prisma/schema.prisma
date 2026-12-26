@@ -1648,9 +1648,6 @@ model mega_project {
   table_configuration          Json
   table_plate                  Json?
   tilt_angle                   String
-  module_in_plant              String
-  weight_per_mw_peak           String
-  weight_for_complete_plant    String
   created_by                   String
   updated_by                   String?
   created_at                   DateTime                      @default(now())
