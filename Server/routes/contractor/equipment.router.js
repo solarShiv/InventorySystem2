@@ -26,6 +26,5 @@ router.get(
 
 router.put("/:id", tokenVerification(["Admin", "Purchase"]), updateEquipment);
 
-router.delete("/:id", tokenVerification(["Admin"]), deleteEquipment);
 
 module.exports = router;

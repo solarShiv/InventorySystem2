@@ -400,37 +400,11 @@ const updateEquipment = async (req, res) => {
   }
 };
 
-/**
- * DELETE /equipment/:id
- */
-const deleteEquipment = async (req, res) => {
-  try {
-    const id = clean(req.params.id);
-    if (!id) return fail(res, 400, "Equipment id is required.");
 
-    await prisma.equipment.delete({ where: { id } });
-
-    return res.status(200).json({
-      success: true,
-      message: "Equipment deleted successfully",
-    });
-  } catch (error) {
-    if (error.code === "P2025") return fail(res, 404, "Equipment not found.");
-    if (error.code === "P2003") {
-      return fail(
-        res,
-        409,
-        "Equipment is linked to other records and cannot be deleted.",
-      );
-    }
-    return serverError(res, "Error deleting equipment", error);
-  }
-};
 
 module.exports = {
   createEquipment,
   getEquipments,
   getEquipmentById,
   updateEquipment,
-  deleteEquipment,
 };
