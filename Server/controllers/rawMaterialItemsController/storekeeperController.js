@@ -3990,6 +3990,7 @@ const deductContainerStock = async (
 
 const newDirectItemIssue = async (req, res) => {
   try {
+    console.log("direct item issue payload:-", req.body)
     const issuedBy = req.user?.id;
     const userWarehouseId = req.user?.warehouseId;
 
