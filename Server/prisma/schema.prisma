@@ -488,6 +488,7 @@ model DirectItemIssue {
   issuedTo          String?
   issuedBy          String?
   issuedAt          DateTime                @default(now())
+  item_use_area     String?
   remarks           String?
   updatedAt         DateTime?               @updatedAt
   updatedBy         String?

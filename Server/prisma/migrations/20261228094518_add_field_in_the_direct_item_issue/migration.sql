@@ -1,0 +1,1 @@
+ALTER TABLE `DirectItemIssue` ADD COLUMN `item_use_area` VARCHAR(191) NULL;

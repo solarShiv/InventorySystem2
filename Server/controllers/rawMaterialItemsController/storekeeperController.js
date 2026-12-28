@@ -4016,7 +4016,8 @@ const newDirectItemIssue = async (req, res) => {
       issuedToName,
       department,
       proof_images,
-      proof_video
+      proof_video,
+      item_use_area,
     } = req.body;
 
     /* ---------------- PROOF IMAGE ---------------- */
@@ -4271,7 +4272,8 @@ const newDirectItemIssue = async (req, res) => {
           department: department || issuedToUser.role?.name || null,
           remarks,
           proof_images,
-          proof_video
+          proof_video,
+          item_use_area: item_use_area?.toString().trim() || null,
         },
       });
     });
@@ -4371,6 +4373,7 @@ const getDirectItemIssueHistory = async (req, res) => {
       issuedToName: issue.issuedToName || issue.issuedToUser?.name || null,
       proof_images: issue?.proof_images,
       proof_video: issue?.proof_video || null,
+      item_use_area: issue.item_use_area || null,
       rawMaterialIssued: Array.isArray(issue.rawMaterialIssued)
         ? issue.rawMaterialIssued.map((item) => ({
             rawMaterialId: item.rawMaterialId,
