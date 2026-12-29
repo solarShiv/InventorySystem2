@@ -804,6 +804,162 @@ const buildImportDetailData = (body) => {
   return data;
 };
 
+/* ------------------------------- invoices -------------------------------- */
+
+/** Invoice quantity, stored as DECIMAL(12, 3): e.g. 12.5 or "0.125". */
+const parseInvoiceQuantity = (value, field) => {
+  if (isBlank(value)) return null;
+  let quantity;
+  try {
+    quantity = new Decimal(value);
+  } catch {
+    throw new ValidationError(`${field} must be a valid number`);
+  }
+  if (!quantity.isFinite() || quantity.isNegative()) {
+    throw new ValidationError(`${field} must be a non-negative number`);
+  }
+  if (quantity.decimalPlaces() > 3) {
+    throw new ValidationError(`${field} can have at most 3 decimal places`);
+  }
+  if (quantity.gte(1e9)) {
+    throw new ValidationError(`${field} is too large`);
+  }
+  return quantity.toFixed();
+};
+
+/** Writable po_import_invoice columns mapped to their parser. */
+const IMPORT_INVOICE_FIELD_PARSERS = Object.freeze({
+  commercial_invoice_no: parseText,
+  commercial_invoice_date: parseDate,
+  item_id: parseText,
+  source: parseText,
+  commodity_description: parseText,
+  quantity: parseInvoiceQuantity,
+  unit: parseText,
+});
+
+/** NOT NULL columns: needed on a new invoice, never cleared on a saved one. */
+const REQUIRED_INVOICE_FIELDS = Object.freeze(["item_id", "source", "quantity"]);
+
+/**
+ * Parses the optional `po_invoices` array (or its JSON string). An entry with
+ * an `id` refers to a saved invoice; one without is a new invoice.
+ *
+ * @param {unknown} value
+ * @returns {{ id: string | null, data: Record<string, unknown> }[] | undefined}
+ *          undefined when `po_invoices` was not sent
+ * @throws {ValidationError}
+ */
+const parseImportInvoices = (value) => {
+  if (value === undefined) return undefined;
+
+  let invoices = value;
+  if (typeof invoices === "string") {
+    try {
+      invoices = JSON.parse(invoices);
+    } catch {
+      // Reported by the array check below.
+    }
+  }
+  if (!Array.isArray(invoices)) {
+    const message = "po_invoices must be an array";
+    throw new ValidationError(message, [{ field: "po_invoices", message }]);
+  }
+
+  const errors = [];
+  const seenIds = new Set();
+
+  const parsed = invoices.map((invoice, index) => {
+    const path = `po_invoices[${index}]`;
+    const fail = (field, message) => errors.push({ field, message });
+
+    if (!invoice || typeof invoice !== "object" || Array.isArray(invoice)) {
+      fail(path, `${path} must be an object`);
+      return null;
+    }
+
+    const id = clean(invoice.id);
+    if (!id && invoice.id !== undefined && !isBlank(invoice.id)) {
+      fail(`${path}.id`, `${path}.id must be a string`);
+    }
+    if (id && seenIds.has(id)) {
+      fail(`${path}.id`, `${path}.id is sent more than once`);
+    }
+    seenIds.add(id);
+
+    const data = {};
+    for (const [field, parse] of Object.entries(IMPORT_INVOICE_FIELD_PARSERS)) {
+      const fieldPath = `${path}.${field}`;
+      const required = REQUIRED_INVOICE_FIELDS.includes(field);
+
+      if (invoice[field] === undefined) {
+        if (required && !id) fail(fieldPath, `${fieldPath} is required`);
+        continue;
+      }
+      try {
+        data[field] = parse(invoice[field], fieldPath);
+        if (required && data[field] === null) {
+          fail(fieldPath, `${fieldPath} is required`);
+        }
+      } catch (error) {
+        if (!(error instanceof ValidationError)) throw error;
+        fail(fieldPath, error.message);
+      }
+    }
+    return { id, data };
+  });
+
+  if (errors.length) throw new ValidationError("Invalid import invoices", errors);
+  return parsed;
+};
+
+/**
+ * Checks the parsed invoices against the database: an `id` must be a saved
+ * invoice of this import details record, and item_id + source must be an item
+ * of the purchase order.
+ *
+ * @throws {ValidationError}
+ */
+const assertInvoicesMatchPO = (invoices, poItems, savedInvoices = []) => {
+  const errors = [];
+  const savedById = new Map(savedInvoices.map((saved) => [saved.id, saved]));
+  const itemKey = (id, source) => `${source}:${id}`;
+  const itemKeys = new Set(
+    poItems.map((item) => itemKey(item.itemId, item.itemSource)),
+  );
+
+  invoices.forEach(({ id, data }, index) => {
+    const path = `po_invoices[${index}]`;
+    const saved = id ? savedById.get(id) : null;
+    if (id && !saved) {
+      errors.push({
+        field: `${path}.id`,
+        message: `${path}.id is not an invoice of this import details record`,
+      });
+      return;
+    }
+
+    const itemId = data.item_id ?? saved?.item_id;
+    const source = data.source ?? saved?.source;
+    // A saved invoice whose item is unchanged stays valid even if the PO's
+    // items were edited later.
+    if (saved && itemId === saved.item_id && source === saved.source) return;
+    if (!itemKeys.has(itemKey(itemId, source))) {
+      errors.push({
+        field: `${path}.item_id`,
+        message: `${path}: item_id and source do not match any item of this purchase order`,
+      });
+    }
+  });
+
+  if (errors.length) throw new ValidationError("Invalid import invoices", errors);
+};
+
+/** Invoices returned with an import details record, oldest first. */
+const IMPORT_INVOICES_INCLUDE = Object.freeze({
+  orderBy: [{ created_at: "asc" }, { id: "asc" }],
+});
+
 /* ------------------------------- handler --------------------------------- */
 
 /** True when Prisma rejected a write on a unique constraint (e.g. boe_no). */
@@ -826,6 +982,8 @@ const sendDuplicateBoe = (res, boeNo) =>
  * Body: `purchase_order_id` and `boe_no` (both required) plus any
  * po_import_detail field. `boe_no` must be unique across all records.
  * Document fields take string references, not files.
+ * `po_invoices` (optional) is an array of invoices saved with the record; each
+ * needs item_id, source and quantity.
  *
  * Responses: 201 created · 400 invalid input · 401 no user ·
  *            404 purchase order not found · 409 duplicate boe_no ·
@@ -856,6 +1014,10 @@ const insertImportDetails = async (req, res) => {
     }
 
     const data = buildImportDetailData(body);
+    const invoices = parseImportInvoices(body.po_invoices);
+    if (invoices?.some(({ id }) => id)) {
+      throw new ValidationError("New invoices cannot have an id");
+    }
 
     const duplicate = await prisma.po_import_detail.findUnique({
       where: { boe_no: data.boe_no },
@@ -867,7 +1029,10 @@ const insertImportDetails = async (req, res) => {
       where: { id: purchaseOrderId },
       select: { 
         id: true,
-        type:true
+        type:true,
+        items: invoices?.length
+          ? { select: { itemId: true, itemSource: true } }
+          : false,
        },
     });
     if (!purchaseOrder) {
@@ -880,12 +1045,18 @@ const insertImportDetails = async (req, res) => {
         .status(404)
         .json({ success: false, message: "Document insert not allow in the domestic PO" });
     }
+    if (invoices?.length) assertInvoicesMatchPO(invoices, purchaseOrder.items);
+
     const importDetail = await prisma.po_import_detail.create({
       data: {
         ...data,
         purchase_order_id: purchaseOrder.id,
         created_by: userId,
+        ...(invoices?.length && {
+          po_invoices: { create: invoices.map((invoice) => invoice.data) },
+        }),
       },
+      include: { po_invoices: IMPORT_INVOICES_INCLUDE },
     });
 
     return res.status(201).json({
@@ -921,6 +1092,9 @@ const insertImportDetails = async (req, res) => {
  * `null` or `""` to clear one, except `boe_no`, which cannot be cleared and
  * must stay unique. `purchase_order_id` cannot be changed.
  * Document fields take string references, not files.
+ * `po_invoices` (optional), when sent, is the full list of invoices: entries
+ * with an `id` are updated, entries without one are added, and saved invoices
+ * missing from the list are deleted. Leave it out to keep them unchanged.
  *
  * Responses: 200 updated · 400 invalid input · 401 no user ·
  *            404 import details not found · 409 duplicate boe_no ·
@@ -949,14 +1123,23 @@ const updateImportDetails = async (req, res) => {
     }
 
     const data = buildImportDetailData(body);
-    if (!Object.keys(data).length) {
+    const invoices = parseImportInvoices(body.po_invoices);
+    if (!Object.keys(data).length && !invoices) {
       throw new ValidationError("No fields to update");
     }
 
     const [existing, boeOwner] = await Promise.all([
       prisma.po_import_detail.findUnique({
         where: { id: importDetailId },
-        select: { id: true },
+        select: {
+          id: true,
+          ...(invoices && {
+            po_invoices: { select: { id: true, item_id: true, source: true } },
+            purchase_order: {
+              select: { items: { select: { itemId: true, itemSource: true } } },
+            },
+          }),
+        },
       }),
       data.boe_no
         ? prisma.po_import_detail.findUnique({
@@ -974,12 +1157,36 @@ const updateImportDetails = async (req, res) => {
       return sendDuplicateBoe(res, data.boe_no);
     }
 
+    let invoiceWrites;
+    if (invoices) {
+      assertInvoicesMatchPO(
+        invoices,
+        existing.purchase_order.items,
+        existing.po_invoices,
+      );
+      const keptIds = new Set(invoices.map(({ id }) => id));
+      const removedIds = existing.po_invoices
+        .map(({ id }) => id)
+        .filter((id) => !keptIds.has(id));
+
+      invoiceWrites = {
+        deleteMany: { id: { in: removedIds } },
+        update: invoices
+          .filter(({ id }) => id)
+          .map((invoice) => ({ where: { id: invoice.id }, data: invoice.data })),
+        create: invoices.filter(({ id }) => !id).map((invoice) => invoice.data),
+      };
+    }
+
+    // One nested write, so the record and its invoices change together.
     const importDetail = await prisma.po_import_detail.update({
       where: { id: existing.id },
       data: {
         ...data,
         updated_by: userId,
+        ...(invoiceWrites && { po_invoices: invoiceWrites }),
       },
+      include: { po_invoices: IMPORT_INVOICES_INCLUDE },
     });
 
     return res.status(200).json({
@@ -1011,7 +1218,8 @@ const updateImportDetails = async (req, res) => {
  * GET — list the import details records of a purchase order, newest first.
  *
  * Params: `poId`.
- * Each record includes the creator's and last updater's id and name.
+ * Each record includes its `po_invoices` and the creator's and last updater's
+ * id and name.
  *
  * Responses: 200 list (empty when none saved yet) · 400 missing poId ·
  *            404 purchase order not found · 500 server error
@@ -1037,6 +1245,7 @@ const getImportDetailsByPO = async (req, res) => {
           include: {
             po_import_created_by: userSummary,
             po_import_updated_by: userSummary,
+            po_invoices: IMPORT_INVOICES_INCLUDE,
           },
         },
       },

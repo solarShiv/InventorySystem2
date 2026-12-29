@@ -1101,9 +1101,28 @@ model po_import_detail {
   po_import_created_by    User?                  @relation("po_import_created_by", fields: [created_by], references: [id])
   po_import_updated_by    User?                  @relation("po_import_updated_by", fields: [updated_by], references: [id])
   po_receipts             PurchaseOrderReceipt[]
+  po_invoices             po_import_invoice[]
 
   @@unique([purchase_order_id, boe_no])
 }
+
+model po_import_invoice {
+  id                      String    @id @default(uuid())
+  po_import_detail_id     String
+  commercial_invoice_no   String?
+  commercial_invoice_date DateTime?
+  item_id                 String
+  source                  String
+  commodity_description   String?   @db.Text
+  quantity                Decimal   @db.Decimal(12, 3)
+  unit                    String?
+  created_at              DateTime  @default(now())
+  updated_at              DateTime  @updatedAt
+  po_import_detail po_import_detail @relation(fields: [po_import_detail_id], references: [id], onDelete: Cascade)
+ 
+  @@index([po_import_detail_id])
+}
+
 
 model DebitNote {
   id                       String                    @id @default(uuid())
