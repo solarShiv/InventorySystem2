@@ -16,7 +16,7 @@ const {
 } = require("../../controllers/v2/megaProject/megaProject.controller");
 
 const READ_ROLES = ["Admin", "Purchase", "Store", "Production"];
-const WRITE_ROLES = ["Admin", "Purchase"];
+const WRITE_ROLES = ["Admin", "Purchase", "Production"];
 
 router.post(
   "/table-configuration/create",
