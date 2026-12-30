@@ -136,6 +136,7 @@ model User {
   department                                 department?                       @relation(fields: [department_id], references: [id])
   poImportDetailsCreated                     po_import_detail[]                @relation("po_import_created_by")
   poImportDetailsUpdated                     po_import_detail[]                @relation("po_import_updated_by")
+  useAreas                                   item_use_area[]                  @relation("use_area_created_by")
 
   @@index([roleId], map: "User_roleId_fkey")
   @@index([department_id], map: "User_department_id_fkey")
@@ -1107,22 +1108,30 @@ model po_import_detail {
 }
 
 model po_import_invoice {
-  id                      String    @id @default(uuid())
+  id                      String           @id @default(uuid())
   po_import_detail_id     String
   commercial_invoice_no   String?
   commercial_invoice_date DateTime?
   item_id                 String
   source                  String
-  commodity_description   String?   @db.Text
-  quantity                Decimal   @db.Decimal(12, 3)
+  commodity_description   String?          @db.Text
+  quantity                Decimal          @db.Decimal(12, 3)
   unit                    String?
-  created_at              DateTime  @default(now())
-  updated_at              DateTime  @updatedAt
-  po_import_detail po_import_detail @relation(fields: [po_import_detail_id], references: [id], onDelete: Cascade)
- 
+  created_at              DateTime         @default(now())
+  updated_at              DateTime         @updatedAt
+  po_import_detail        po_import_detail @relation(fields: [po_import_detail_id], references: [id], onDelete: Cascade)
+
   @@index([po_import_detail_id])
 }
 
+model item_use_area {
+  id                  String   @id @default(uuid())
+  name                String   @unique
+  created_at          DateTime @default(now())
+  updated_at          DateTime @updatedAt
+  created_by          String
+  use_area_created_by User?    @relation("use_area_created_by", fields: [created_by], references: [id])
+}
 
 model DebitNote {
   id                       String                    @id @default(uuid())
