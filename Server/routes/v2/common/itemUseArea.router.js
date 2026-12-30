@@ -7,7 +7,7 @@ const {
   getItemUseAreas,
 } = require("../../../controllers/v2/common/itemUseArea.controller");
 const READ_ROLES = ["Admin", "Purchase", "Store", "Production"];
-const WRITE_ROLES = ["Admin", "Store", "Production"];
+const WRITE_ROLES = ["Admin","Purchase"];
 router.post("/create", tokenVerification(WRITE_ROLES), createItemUseArea);
 router.get("/show", tokenVerification(READ_ROLES), getItemUseAreas);
 module.exports = router;
