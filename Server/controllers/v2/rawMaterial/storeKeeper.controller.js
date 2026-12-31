@@ -1,6 +1,7 @@
 const prisma = require("../../../config/prismaClient");
 const fs = require("fs/promises");
 const path = require("path");
+const Decimal = require("decimal.js");
 const {
   AppError,
   prepareItems,
@@ -28,18 +29,43 @@ const itemKey = (itemSource, itemId) => `${itemSource}:${String(itemId)}`;
 const normUnit = (u) => (u || "").toString().toLowerCase().trim();
 const addsStock = (l) => l.goodQty > 0 && l.stockMode !== STOCK_MODE.SKIP;
 
+/** Good quantity still to come. An item without sub items is never affected. */
+const isSubItemPending = (subItem) =>
+  Number(subItem.good_quantity) + QTY_EPSILON < Number(subItem.upload_quantity);
+
 /**
- * Recomputes and persists PO status from its items' receivedQty.
+ * Recomputes and persists PO status from its items' receivedQty. With
+ * `checkSubItems` a PO is "Received" only once its sub items (if it has any)
+ * are received too.
  */
-const syncPoStatus = async (tx, purchaseOrderId, currentStatus) => {
+const syncPoStatus = async (
+  tx,
+  purchaseOrderId,
+  currentStatus,
+  { checkSubItems = false } = {},
+) => {
   const items = await tx.purchaseOrderItem.findMany({
     where: { purchaseOrderId },
     select: { quantity: true, receivedQty: true },
   });
-  const allReceived = items.every(
-    (i) => Number(i.receivedQty || 0) + QTY_EPSILON >= Number(i.quantity || 0),
-  );
-  const anyReceived = items.some((i) => Number(i.receivedQty || 0) > 0);
+  const subItems = checkSubItems
+    ? await tx.po_import_item_sub_item.findMany({
+        where: { po_id: purchaseOrderId },
+        select: {
+          upload_quantity: true,
+          receive_quantity: true,
+          good_quantity: true,
+        },
+      })
+    : [];
+  const allReceived =
+    items.every(
+      (i) =>
+        Number(i.receivedQty || 0) + QTY_EPSILON >= Number(i.quantity || 0),
+    ) && !subItems.some(isSubItemPending);
+  const anyReceived =
+    items.some((i) => Number(i.receivedQty || 0) > 0) ||
+    subItems.some((i) => Number(i.receive_quantity) > 0);
 
   let newStatus = currentStatus;
   if (allReceived) newStatus = "Received";
@@ -230,6 +256,130 @@ const assertReceivingDocsNotDuplicate = async (
   }
 };
 
+/** Sub item quantity: 0 when absent, at most 3 decimals (DECIMAL(12,3) columns). */
+const parseSubItemQty = (value, field) => {
+  if (value === undefined || value === null || value === "") {
+    return new Decimal(0);
+  }
+  let qty;
+  try {
+    qty = new Decimal(value);
+  } catch {
+    throw new AppError(400, `${field} must be a valid number.`);
+  }
+  if (!qty.isFinite() || qty.isNegative()) {
+    throw new AppError(400, `${field} must be a non-negative number.`);
+  }
+  if (qty.decimalPlaces() > 3) {
+    throw new AppError(400, `${field} can have at most 3 decimal places.`);
+  }
+  return qty;
+};
+
+/**
+ * Parses the optional `sub_items` of a receipt (array or its JSON string):
+ * the good / damaged quantity of each sub item that arrived in THIS receipt.
+ * Entries with nothing received are skipped.
+ */
+const parseReceivedSubItems = (value) => {
+  if (value === undefined || value === null || value === "") return [];
+
+  let entries = value;
+  if (typeof entries === "string") {
+    try {
+      entries = JSON.parse(entries);
+    } catch {
+      throw new AppError(400, "Invalid sub_items JSON.");
+    }
+  }
+  if (!Array.isArray(entries)) {
+    throw new AppError(400, "sub_items must be an array.");
+  }
+
+  const seen = new Set();
+  const received = [];
+  entries.forEach((entry, index) => {
+    const field = `sub_items[${index}]`;
+    const id = entry?.id;
+    if (typeof id !== "string" || !id) {
+      throw new AppError(400, `${field}.id is required.`);
+    }
+    if (seen.has(id)) {
+      throw new AppError(400, `${field}.id is sent more than once.`);
+    }
+    seen.add(id);
+
+    const good = parseSubItemQty(entry.good_quantity, `${field}.good_quantity`);
+    const damage = parseSubItemQty(
+      entry.damage_quantity,
+      `${field}.damage_quantity`,
+    );
+    if (good.isZero() && damage.isZero()) return;
+    received.push({ id, good, damage });
+  });
+  return received;
+};
+
+/**
+ * Adds this receipt's quantities to the saved sub items of one BOE. Like the
+ * main items, only good quantity counts towards the limit (upload_quantity),
+ * so damaged goods can be replaced later. Returns the new totals.
+ */
+const receiveSubItems = async (tx, received, { importDetailId, userId }) => {
+  if (!received.length) return [];
+
+  const saved = await tx.po_import_item_sub_item.findMany({
+    where: {
+      id: { in: received.map((r) => r.id) },
+      po_import_invoice: { po_import_detail_id: importDetailId },
+    },
+    select: { id: true, sub_item: true, upload_quantity: true },
+  });
+  const savedById = new Map(saved.map((row) => [row.id, row]));
+
+  for (const { id, good, damage } of received) {
+    const row = savedById.get(id);
+    if (!row) {
+      throw new AppError(400, `Sub item ${id} does not belong to this BOE.`);
+    }
+    // Conditional increment, so concurrent receipts can't exceed the limit.
+    const { count } = await tx.po_import_item_sub_item.updateMany({
+      where: {
+        id,
+        upload_quantity: row.upload_quantity,
+        ...(good.gt(0) && {
+          good_quantity: {
+            lte: new Decimal(row.upload_quantity).minus(good).toString(),
+          },
+        }),
+      },
+      data: {
+        receive_quantity: { increment: good.plus(damage).toString() },
+        good_quantity: { increment: good.toString() },
+        damage_quantity: { increment: damage.toString() },
+        updated_by: userId,
+      },
+    });
+    if (count !== 1) {
+      throw new AppError(409, `Over receiving sub item ${row.sub_item}.`);
+    }
+  }
+
+  return tx.po_import_item_sub_item.findMany({
+    where: { id: { in: received.map((r) => r.id) } },
+    select: {
+      id: true,
+      sub_item: true,
+      unit: true,
+      upload_quantity: true,
+      receive_quantity: true,
+      good_quantity: true,
+      damage_quantity: true,
+    },
+    orderBy: { sub_item: "asc" },
+  });
+};
+
 const purchaseOrderReceivingBill = async (req, res) => {
   const userId = req.user?.id;
   const warehouseId = String(req.user?.warehouseId);
@@ -264,6 +414,11 @@ const purchaseOrderReceivingBill = async (req, res) => {
     }
 
     const { purchaseOrderId, vehicleNumber } = req.body;
+    const receivedSubItems = parseReceivedSubItems(req.body.sub_items);
+
+    // A receipt may carry sub items only, e.g. the last parts of an item whose
+    // own quantity is already fully received.
+    if (receivedSubItems.length) rawItems = rawItems || [];
 
     // Normalised once (null when absent), so the duplicate checks and every
     // stored copy of these numbers always agree.
@@ -272,7 +427,11 @@ const purchaseOrderReceivingBill = async (req, res) => {
       String(req.body.challanNumber ?? req.body.challan_number ?? "").trim() ||
       null;
 
-    if (!purchaseOrderId || !Array.isArray(rawItems) || !rawItems.length) {
+    if (
+      !purchaseOrderId ||
+      !Array.isArray(rawItems) ||
+      (!rawItems.length && !receivedSubItems.length)
+    ) {
       throw new AppError(400, "purchaseOrderId and items are required.");
     }
 
@@ -323,6 +482,9 @@ const purchaseOrderReceivingBill = async (req, res) => {
 
     // ================= IMPORT PO: BOE (Bill of Entry) =================
     // An import PO is always received against one of its BOE records.
+    if (!isImport && receivedSubItems.length) {
+      throw new AppError(400, "sub_items can be received only on an import PO.");
+    }
     let importDetail = null;
     if (isImport) {
       const boeNo =
@@ -356,7 +518,14 @@ const purchaseOrderReceivingBill = async (req, res) => {
     });
 
     // ================= VALIDATE + PREFETCH (all outside the transaction) =================
-    const lines = await prepareItems(rawItems, po);
+    const hasItemQty = rawItems.some(
+      (raw) =>
+        Number(raw?.goodQty || 0) !== 0 || Number(raw?.damagedQty || 0) !== 0,
+    );
+    const lines =
+      hasItemQty || !receivedSubItems.length
+        ? await prepareItems(rawItems, po)
+        : [];
     for (const l of lines) l.stockMode = STOCK_MODE.ADD;
 
     // ================= SOURCE PO (resale) =================
@@ -406,7 +575,7 @@ const purchaseOrderReceivingBill = async (req, res) => {
 
       // 2. Receipts (single insert)
       const receivedDate = new Date();
-      await tx.purchaseOrderReceipt.createMany({
+      if (lines.length) await tx.purchaseOrderReceipt.createMany({
         data: lines.map((l) => ({
           purchaseOrderId,
           purchaseOrderItemId: l.purchaseOrderItemId,
@@ -442,6 +611,12 @@ const purchaseOrderReceivingBill = async (req, res) => {
           );
         }
       }
+
+      // 3a. Sub items of the BOE (import PO, optional)
+      const subItemTotals = await receiveSubItems(tx, receivedSubItems, {
+        importDetailId: importDetail?.id,
+        userId,
+      });
 
       // 3b. Rule 2: auto-receive the source PO too, whether its warehouse is the
       //     same or different (no stock change in the source warehouse).
@@ -582,7 +757,9 @@ const purchaseOrderReceivingBill = async (req, res) => {
       }
 
       // 7. PO status
-      await syncPoStatus(tx, purchaseOrderId, fresh.status);
+      await syncPoStatus(tx, purchaseOrderId, fresh.status, {
+        checkSubItems: isImport,
+      });
 
       // 8. Mongo stock is NOT written here — see applyMongoStock (runs after commit).
 
@@ -617,6 +794,14 @@ const purchaseOrderReceivingBill = async (req, res) => {
             receiptResults: results,
             source: sourceInfo,
             boeNo: importDetail?.boe_no ?? null,
+            // What this receipt added; the table itself holds only totals.
+            ...(receivedSubItems.length && {
+              subItems: receivedSubItems.map(({ id, good, damage }) => ({
+                id,
+                good_quantity: good.toString(),
+                damage_quantity: damage.toString(),
+              })),
+            }),
           },
         },
       });
@@ -625,6 +810,7 @@ const purchaseOrderReceivingBill = async (req, res) => {
         items: results,
         source: sourceInfo,
         boeNo: importDetail?.boe_no ?? null,
+        sub_items: subItemTotals,
       };
     }, TX_OPTIONS);
 
@@ -683,10 +869,18 @@ const getPendingPOsForReceiving = async (req, res) => {
       },
       include: {
         items: true,
-        // All import details (BOE records) of the PO, newest first.
-        // Empty for domestic POs.
+        // All import details (BOE records) of the PO, newest first, with their
+        // invoices and sub items. Empty for domestic POs.
         poImportDetails: {
           orderBy: { created_at: "desc" },
+          include: {
+            po_invoices: {
+              orderBy: [{ created_at: "asc" }, { id: "asc" }],
+              include: {
+                po_import_item_sub_items: { orderBy: { sub_item: "asc" } },
+              },
+            },
+          },
         },
       },
       orderBy: {
@@ -724,15 +918,28 @@ const getPendingPOsForReceiving = async (req, res) => {
     // 3️⃣ Filter POs + Items in JS
     const pendingPOs = pos
       .map((po) => {
-        // keep ONLY pending items
+        // Items that have sub items still to be received
+        const pendingSubItemKeys = new Set(
+          po.poImportDetails
+            .flatMap((detail) => detail.po_invoices)
+            .filter((invoice) =>
+              invoice.po_import_item_sub_items.some(isSubItemPending),
+            )
+            .map((invoice) => itemKey(invoice.source, invoice.item_id)),
+        );
+
+        // keep ONLY pending items (own quantity or sub items pending)
         const pendingItems = po.items.filter((item) => {
           const orderedQty = Number(item.quantity || 0);
           const receivedQty = Number(item.receivedQty || 0);
-          return receivedQty < orderedQty;
+          return (
+            receivedQty < orderedQty ||
+            pendingSubItemKeys.has(itemKey(item.itemSource, item.itemId))
+          );
         });
 
-        // ❌ if no pending items, drop the PO
-        if (pendingItems.length === 0) return null;
+        // ❌ if nothing is pending, drop the PO
+        if (!pendingItems.length && !pendingSubItemKeys.size) return null;
 
         // ✅ return PO with ONLY pending items
         const transferredTo = transferredToByPo.get(po.id) || [];
@@ -753,7 +960,16 @@ const getPendingPOsForReceiving = async (req, res) => {
           source_po_id: po.source_po_id,
           type: po.type,
           // Full po_import_detail records (BOE, invoice, docs, containers…)
-          importDetails: po.poImportDetails,
+          // Each invoice carries its item's sub items ([] when it has none).
+          importDetails: po.poImportDetails.map((detail) => ({
+            ...detail,
+            po_invoices: detail.po_invoices.map(
+              ({ po_import_item_sub_items, ...invoice }) => ({
+                ...invoice,
+                sub_items: po_import_item_sub_items,
+              }),
+            ),
+          })),
           // true on the PO that was transferred away (the source side).
           is_transfer: transferredTo.length > 0,
           transferredTo,

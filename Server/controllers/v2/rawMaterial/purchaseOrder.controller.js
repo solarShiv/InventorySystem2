@@ -955,9 +955,193 @@ const assertInvoicesMatchPO = (invoices, poItems, savedInvoices = []) => {
   if (errors.length) throw new ValidationError("Invalid import invoices", errors);
 };
 
+/** Writable po_import_item_sub_item columns, all NOT NULL. */
+const IMPORT_SUB_ITEM_FIELD_PARSERS = Object.freeze({
+  sub_item: parseText,
+  unit: parseText,
+  upload_quantity: parseInvoiceQuantity,
+});
+
+/** Length of the sub_item and unit columns (VARCHAR(191)). */
+const MAX_SUB_ITEM_TEXT = 191;
+
+/**
+ * Parses the optional `sub_items` array of every invoice. An entry with an
+ * `id` refers to a saved sub item; one without is new. Call it after
+ * parseImportInvoices has accepted the same value.
+ *
+ * @param {unknown} value the `po_invoices` array or its JSON string
+ * @returns {({ id: string | null, data: Record<string, unknown> }[] | null)[]}
+ *          sub items per invoice, by position; null when not sent
+ * @throws {ValidationError}
+ */
+const parseImportSubItems = (value) => {
+  const invoices = typeof value === "string" ? JSON.parse(value) : value ?? [];
+  const errors = [];
+  const fail = (field, message) => errors.push({ field, message });
+
+  const parsed = invoices.map((invoice, invoiceIndex) => {
+    const subItems = invoice.sub_items;
+    if (subItems === undefined || subItems === null) return null;
+
+    const listPath = `po_invoices[${invoiceIndex}].sub_items`;
+    if (!Array.isArray(subItems)) {
+      fail(listPath, `${listPath} must be an array`);
+      return null;
+    }
+
+    const seenIds = new Set();
+    const seenNames = new Set();
+    return subItems.map((subItem, index) => {
+      const path = `${listPath}[${index}]`;
+      if (!subItem || typeof subItem !== "object" || Array.isArray(subItem)) {
+        fail(path, `${path} must be an object`);
+        return null;
+      }
+
+      const id = clean(subItem.id);
+      if (!id && subItem.id !== undefined && !isBlank(subItem.id)) {
+        fail(`${path}.id`, `${path}.id must be a string`);
+      }
+      if (id && !clean(invoice.id)) {
+        fail(`${path}.id`, `${path}.id cannot be sent for a new invoice`);
+      }
+      if (id && seenIds.has(id)) {
+        fail(`${path}.id`, `${path}.id is sent more than once`);
+      }
+      seenIds.add(id);
+
+      const data = {};
+      for (const [field, parse] of Object.entries(IMPORT_SUB_ITEM_FIELD_PARSERS)) {
+        const fieldPath = `${path}.${field}`;
+        if (id && subItem[field] === undefined) continue;
+        try {
+          data[field] = parse(subItem[field] ?? null, fieldPath);
+        } catch (error) {
+          if (!(error instanceof ValidationError)) throw error;
+          fail(fieldPath, error.message);
+          continue;
+        }
+        if (data[field] === null) {
+          fail(fieldPath, `${fieldPath} is required`);
+        } else if (
+          parse === parseText &&
+          data[field].length > MAX_SUB_ITEM_TEXT
+        ) {
+          fail(
+            fieldPath,
+            `${fieldPath} cannot be longer than ${MAX_SUB_ITEM_TEXT} characters`,
+          );
+        }
+      }
+
+      // Unique per invoice; MySQL compares names case-insensitively.
+      const name = data.sub_item?.toLowerCase();
+      if (name && seenNames.has(name)) {
+        fail(
+          `${path}.sub_item`,
+          `${path}.sub_item '${data.sub_item}' is already added to this invoice`,
+        );
+      }
+      seenNames.add(name);
+      return { id, data };
+    });
+  });
+
+  if (errors.length) throw new ValidationError("Invalid sub items", errors);
+  return parsed;
+};
+
+/**
+ * Checks the parsed sub items against the saved ones: an `id` must belong to
+ * the same invoice, and names must stay unique within an invoice.
+ *
+ * @throws {ValidationError}
+ */
+const assertSubItemsMatchInvoices = (invoices, subItems, savedInvoices) => {
+  const errors = [];
+  const savedById = new Map(savedInvoices.map((saved) => [saved.id, saved]));
+
+  invoices.forEach((invoice, invoiceIndex) => {
+    if (!invoice.id || !subItems[invoiceIndex]) return;
+    const savedNames = new Map(
+      savedById
+        .get(invoice.id)
+        .po_import_item_sub_items.map((saved) => [saved.id, saved.sub_item]),
+    );
+
+    const seenNames = new Set();
+    subItems[invoiceIndex].forEach(({ id, data }, index) => {
+      const path = `po_invoices[${invoiceIndex}].sub_items[${index}]`;
+      if (id && !savedNames.has(id)) {
+        errors.push({
+          field: `${path}.id`,
+          message: `${path}.id is not a sub item of this invoice`,
+        });
+        return;
+      }
+      const subItem = data.sub_item ?? savedNames.get(id);
+      const name = subItem.toLowerCase();
+      if (seenNames.has(name)) {
+        errors.push({
+          field: `${path}.sub_item`,
+          message: `${path}.sub_item '${subItem}' is already added to this invoice`,
+        });
+      }
+      seenNames.add(name);
+    });
+  });
+
+  if (errors.length) throw new ValidationError("Invalid sub items", errors);
+};
+
+/** Sub items for which nothing has been received yet; only these are deleted. */
+const NOT_RECEIVED = Object.freeze({
+  receive_quantity: 0,
+  good_quantity: 0,
+  damage_quantity: 0,
+});
+
+const isSubItemReceived = (subItem) =>
+  Object.keys(NOT_RECEIVED).some((field) => Number(subItem[field]) !== 0);
+
+/** Raised when a delete would remove goods that were already received. */
+class ReceivedError extends Error {}
+
 /** Invoices returned with an import details record, oldest first. */
 const IMPORT_INVOICES_INCLUDE = Object.freeze({
   orderBy: [{ created_at: "asc" }, { id: "asc" }],
+});
+
+/** Invoices together with their sub items. */
+const IMPORT_INVOICES_WITH_SUB_ITEMS = Object.freeze({
+  ...IMPORT_INVOICES_INCLUDE,
+  include: { po_import_item_sub_items: { orderBy: { sub_item: "asc" } } },
+});
+
+/** Returns the sub items of every invoice as `sub_items`. */
+const shapeImportDetail = (detail) => ({
+  ...detail,
+  po_invoices: detail.po_invoices.map(
+    ({ po_import_item_sub_items, ...invoice }) => ({
+      ...invoice,
+      sub_items: po_import_item_sub_items ?? [],
+    }),
+  ),
+});
+
+/** Invoice `create` payload, including its new sub items. */
+const toInvoiceCreate = (invoice, subItems, { poId, userId }) => ({
+  ...invoice.data,
+  ...(subItems?.length && {
+    po_import_item_sub_items: {
+      create: subItems.map(({ data }) => ({
+        ...data,
+        po_id: poId,
+        created_by: userId,
+      })),
+    },
+  }),
 });
 
 /* ------------------------------- handler --------------------------------- */
@@ -965,6 +1149,16 @@ const IMPORT_INVOICES_INCLUDE = Object.freeze({
 /** True when Prisma rejected a write on a unique constraint (e.g. boe_no). */
 const isUniqueViolation = (error) =>
   error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002";
+
+/** Sub item names the database treats as equal although our check did not. */
+const isDuplicateSubItem = (error) =>
+  isUniqueViolation(error) && String(error.meta?.target).includes("sub_item");
+
+const sendDuplicateSubItem = (res) =>
+  res.status(409).json({
+    success: false,
+    message: "The same sub item is added twice to an invoice",
+  });
 
 /** 409 response for a boe_no that another import details record already uses. */
 const sendDuplicateBoe = (res, boeNo) =>
@@ -983,7 +1177,9 @@ const sendDuplicateBoe = (res, boeNo) =>
  * po_import_detail field. `boe_no` must be unique across all records.
  * Document fields take string references, not files.
  * `po_invoices` (optional) is an array of invoices saved with the record; each
- * needs item_id, source and quantity.
+ * needs item_id, source and quantity. An invoice may carry `sub_items`, the
+ * parts its item arrives in; each needs sub_item (name), unit and
+ * upload_quantity.
  *
  * Responses: 201 created · 400 invalid input · 401 no user ·
  *            404 purchase order not found · 409 duplicate boe_no ·
@@ -1018,6 +1214,8 @@ const insertImportDetails = async (req, res) => {
     if (invoices?.some(({ id }) => id)) {
       throw new ValidationError("New invoices cannot have an id");
     }
+    const subItems = parseImportSubItems(body.po_invoices);
+    const hasSubItems = subItems.some((list) => list?.length);
 
     const duplicate = await prisma.po_import_detail.findUnique({
       where: { boe_no: data.boe_no },
@@ -1053,16 +1251,27 @@ const insertImportDetails = async (req, res) => {
         purchase_order_id: purchaseOrder.id,
         created_by: userId,
         ...(invoices?.length && {
-          po_invoices: { create: invoices.map((invoice) => invoice.data) },
+          po_invoices: {
+            create: invoices.map((invoice, index) =>
+              toInvoiceCreate(invoice, subItems[index], {
+                poId: purchaseOrder.id,
+                userId,
+              }),
+            ),
+          },
         }),
       },
-      include: { po_invoices: IMPORT_INVOICES_INCLUDE },
+      include: {
+        po_invoices: hasSubItems
+          ? IMPORT_INVOICES_WITH_SUB_ITEMS
+          : IMPORT_INVOICES_INCLUDE,
+      },
     });
 
     return res.status(201).json({
       success: true,
       message: "Import details saved successfully",
-      data: importDetail,
+      data: shapeImportDetail(importDetail),
     });
   } catch (error) {
     if (error instanceof ValidationError) {
@@ -1072,6 +1281,8 @@ const insertImportDetails = async (req, res) => {
         errors: error.errors,
       });
     }
+
+    if (isDuplicateSubItem(error)) return sendDuplicateSubItem(res);
 
     // Unique boe_no hit by a concurrent request after the duplicate check.
     if (isUniqueViolation(error)) return sendDuplicateBoe(res);
@@ -1094,10 +1305,13 @@ const insertImportDetails = async (req, res) => {
  * Document fields take string references, not files.
  * `po_invoices` (optional), when sent, is the full list of invoices: entries
  * with an `id` are updated, entries without one are added, and saved invoices
- * missing from the list are deleted. Leave it out to keep them unchanged.
+ * missing from the list are deleted with their sub items. Leave it out to keep
+ * them unchanged. `sub_items` of an invoice works the same way. Invoices and
+ * sub items with received goods cannot be deleted.
  *
  * Responses: 200 updated · 400 invalid input · 401 no user ·
- *            404 import details not found · 409 duplicate boe_no ·
+ *            404 import details not found · 409 duplicate boe_no or sub item,
+ *            or deleting received goods ·
  *            500 server error
  */
 const updateImportDetails = async (req, res) => {
@@ -1124,6 +1338,7 @@ const updateImportDetails = async (req, res) => {
 
     const data = buildImportDetailData(body);
     const invoices = parseImportInvoices(body.po_invoices);
+    const subItems = invoices && parseImportSubItems(body.po_invoices);
     if (!Object.keys(data).length && !invoices) {
       throw new ValidationError("No fields to update");
     }
@@ -1134,7 +1349,23 @@ const updateImportDetails = async (req, res) => {
         select: {
           id: true,
           ...(invoices && {
-            po_invoices: { select: { id: true, item_id: true, source: true } },
+            purchase_order_id: true,
+            po_invoices: {
+              select: {
+                id: true,
+                item_id: true,
+                source: true,
+                po_import_item_sub_items: {
+                  select: {
+                    id: true,
+                    sub_item: true,
+                    receive_quantity: true,
+                    good_quantity: true,
+                    damage_quantity: true,
+                  },
+                },
+              },
+            },
             purchase_order: {
               select: { items: { select: { itemId: true, itemSource: true } } },
             },
@@ -1158,6 +1389,9 @@ const updateImportDetails = async (req, res) => {
     }
 
     let invoiceWrites;
+    const removedSubItems = [];
+    const subItemUpdates = [];
+    const newSubItems = [];
     if (invoices) {
       assertInvoicesMatchPO(
         invoices,
@@ -1165,34 +1399,100 @@ const updateImportDetails = async (req, res) => {
         existing.po_invoices,
       );
       const keptIds = new Set(invoices.map(({ id }) => id));
-      const removedIds = existing.po_invoices
-        .map(({ id }) => id)
-        .filter((id) => !keptIds.has(id));
+      const removedInvoices = existing.po_invoices.filter(
+        ({ id }) => !keptIds.has(id),
+      );
+      const removedIds = removedInvoices.map(({ id }) => id);
+
+      assertSubItemsMatchInvoices(invoices, subItems, existing.po_invoices);
+      const savedById = new Map(
+        existing.po_invoices.map((saved) => [saved.id, saved]),
+      );
+      removedSubItems.push(
+        ...removedInvoices.flatMap((saved) => saved.po_import_item_sub_items),
+      );
+      invoices.forEach((invoice, index) => {
+        const list = subItems[index];
+        if (!invoice.id || !list) return;
+        const keptSubIds = new Set(list.map(({ id }) => id));
+        removedSubItems.push(
+          ...savedById
+            .get(invoice.id)
+            .po_import_item_sub_items.filter(({ id }) => !keptSubIds.has(id)),
+        );
+        for (const { id, data: subItem } of list) {
+          if (!id) {
+            newSubItems.push({
+              ...subItem,
+              po_import_invoice_id: invoice.id,
+              po_id: existing.purchase_order_id,
+              created_by: userId,
+            });
+          } else if (Object.keys(subItem).length) {
+            subItemUpdates.push({
+              where: { id },
+              data: { ...subItem, updated_by: userId },
+            });
+          }
+        }
+      });
+      if (removedSubItems.some(isSubItemReceived)) throw new ReceivedError();
 
       invoiceWrites = {
         deleteMany: { id: { in: removedIds } },
         update: invoices
           .filter(({ id }) => id)
           .map((invoice) => ({ where: { id: invoice.id }, data: invoice.data })),
-        create: invoices.filter(({ id }) => !id).map((invoice) => invoice.data),
+        create: invoices.flatMap((invoice, index) =>
+          invoice.id
+            ? []
+            : [
+                toInvoiceCreate(invoice, subItems[index], {
+                  poId: existing.purchase_order_id,
+                  userId,
+                }),
+              ],
+        ),
       };
     }
 
-    // One nested write, so the record and its invoices change together.
-    const importDetail = await prisma.po_import_detail.update({
-      where: { id: existing.id },
-      data: {
-        ...data,
-        updated_by: userId,
-        ...(invoiceWrites && { po_invoices: invoiceWrites }),
+    // The record, its invoices and their sub items change together or not at all.
+    const importDetail = await prisma.$transaction(
+      async (tx) => {
+        if (removedSubItems.length) {
+          // The quantity condition guards against goods received since the check.
+          const { count } = await tx.po_import_item_sub_item.deleteMany({
+            where: {
+              id: { in: removedSubItems.map(({ id }) => id) },
+              ...NOT_RECEIVED,
+            },
+          });
+          if (count !== removedSubItems.length) throw new ReceivedError();
+        }
+        // Renames go before inserts, so a freed name can be used again.
+        for (const update of subItemUpdates) {
+          await tx.po_import_item_sub_item.update(update);
+        }
+        if (newSubItems.length) {
+          await tx.po_import_item_sub_item.createMany({ data: newSubItems });
+        }
+        return tx.po_import_detail.update({
+          where: { id: existing.id },
+          data: {
+            ...data,
+            updated_by: userId,
+            ...(invoiceWrites && { po_invoices: invoiceWrites }),
+          },
+          include: { po_invoices: IMPORT_INVOICES_WITH_SUB_ITEMS },
+        });
       },
-      include: { po_invoices: IMPORT_INVOICES_INCLUDE },
-    });
+      { timeout: 15000 },
+    );
 
     return res.status(200).json({
       success: true,
       message: "Import details updated successfully",
-      data: importDetail,
+      data: shapeImportDetail(importDetail),
     });
   } catch (error) {
     if (error instanceof ValidationError) {
@@ -1202,6 +1502,16 @@ const updateImportDetails = async (req, res) => {
         errors: error.errors,
       });
     }
+
+    if (error instanceof ReceivedError) {
+      return res.status(409).json({
+        success: false,
+        message:
+          "Invoices or sub items with received goods cannot be deleted",
+      });
+    }
+
+    if (isDuplicateSubItem(error)) return sendDuplicateSubItem(res);
 
     // Unique boe_no hit by a concurrent request after the duplicate check.
     if (isUniqueViolation(error)) return sendDuplicateBoe(res);
@@ -1218,8 +1528,8 @@ const updateImportDetails = async (req, res) => {
  * GET — list the import details records of a purchase order, newest first.
  *
  * Params: `poId`.
- * Each record includes its `po_invoices` and the creator's and last updater's
- * id and name.
+ * Each record includes its `po_invoices`, each with its `sub_items` (empty when
+ * it has none), and the creator's and last updater's id and name.
  *
  * Responses: 200 list (empty when none saved yet) · 400 missing poId ·
  *            404 purchase order not found · 500 server error
@@ -1245,7 +1555,7 @@ const getImportDetailsByPO = async (req, res) => {
           include: {
             po_import_created_by: userSummary,
             po_import_updated_by: userSummary,
-            po_invoices: IMPORT_INVOICES_INCLUDE,
+            po_invoices: IMPORT_INVOICES_WITH_SUB_ITEMS,
           },
         },
       },
@@ -1258,7 +1568,7 @@ const getImportDetailsByPO = async (req, res) => {
 
     const data = purchaseOrder.poImportDetails.map(
       ({ po_import_created_by, po_import_updated_by, ...detail }) => ({
-        ...detail,
+        ...shapeImportDetail(detail),
         created_by_user: po_import_created_by,
         updated_by_user: po_import_updated_by,
       }),
