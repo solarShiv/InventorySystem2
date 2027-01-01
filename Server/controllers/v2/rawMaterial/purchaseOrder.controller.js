@@ -3,6 +3,7 @@ const { Prisma, PO_Type } = require("@prisma/client");
 const Decimal = require("decimal.js");
 const Warehouse = require("../../../models/serviceInventoryModels/warehouseSchema");
 const { getGSTPercent, roundGrandTotal } = require("../../../util/poAmounts");
+const { getItemDescriptionMap, keyOf } = require("../../../util/itemDescription");
 
 const MAX_LIMIT = 100;
 
@@ -684,11 +685,74 @@ const parseContainerValue = (value) => {
   return undefined;
 };
 
+/** Item master an `item_id` belongs to: MySQL RawMaterial or Mongo SystemItem. */
+const ITEM_SOURCES = Object.freeze(["mysql", "mongo"]);
+
 /**
- * container_details: array of `{ container_no, seal_no }`, sent either as an
- * array or as its JSON string. Unknown keys are dropped.
+ * Optional `item_list` of a container (array or its JSON string): the name and
+ * quantity of each item it carries. An item of the item master also has its
+ * `item_id` and `source`; any other item has neither. Returns undefined when
+ * not sent, so older containers keep their shape.
+ */
+const parseContainerItems = (value, path) => {
+  if (value === undefined || isBlank(value)) return undefined;
+  let list = value;
+  if (typeof list === "string") {
+    try {
+      list = JSON.parse(list);
+    } catch {
+      throw new ValidationError(`${path} must be valid JSON`);
+    }
+  }
+  if (!Array.isArray(list)) {
+    throw new ValidationError(`${path} must be an array`);
+  }
+  return list.map((item, index) => {
+    const itemPath = `${path}[${index}]`;
+    if (!item || typeof item !== "object" || Array.isArray(item)) {
+      throw new ValidationError(`${itemPath} must be an object`);
+    }
+    const entry = {};
+    const itemId =
+      item.item_id === undefined
+        ? null
+        : parseText(item.item_id, `${itemPath}.item_id`);
+    if (itemId !== null) {
+      const source = clean(item.source);
+      if (!ITEM_SOURCES.includes(source)) {
+        throw new ValidationError(
+          `${itemPath}.source must be one of: ${ITEM_SOURCES.join(", ")} when item_id is sent`,
+        );
+      }
+      entry.item_id = itemId;
+      entry.source = source;
+    }
+    for (const [key, parse] of [
+      ["item_name", parseText],
+      ["quantity", parseInvoiceQuantity],
+    ]) {
+      const parsed =
+        item[key] === undefined ? null : parse(item[key], `${itemPath}.${key}`);
+      if (parsed === null) {
+        throw new ValidationError(`${itemPath}.${key} is required`);
+      }
+      entry[key] = parsed;
+    }
+    return entry;
+  });
+};
+
+/**
+ * container_details: array of `{ container_no, seal_no, item_list? }`, sent either
+ * as an array or as its JSON string. Unknown keys are dropped.
  *
- * @example [{ "container_no": 1, "seal_no": 12 }, { "container_no": 3, "seal_no": 22 }]
+ * @example [{ "container_no": "MSKU1234567", "seal_no": "SL-12",
+ *             "item_list": [
+ *               // in the item master
+ *               { "item_id": "ID", "source": "mongo", "item_name": "Laptop", "quantity": 60 },
+ *               // not in the item master
+ *               { "item_name": "Custom packing foam", "quantity": 12.5 }
+ *             ] }]
  */
 const parseContainerDetails = (value, field) => {
   if (isBlank(value)) return null;
@@ -719,6 +783,11 @@ const parseContainerDetails = (value, field) => {
       }
       entry[key] = parsed;
     }
+    const itemList = parseContainerItems(
+      container.item_list,
+      `${field}[${index}].item_list`,
+    );
+    if (itemList) entry.item_list = itemList;
     return entry;
   });
 };
@@ -953,6 +1022,49 @@ const assertInvoicesMatchPO = (invoices, poItems, savedInvoices = []) => {
   });
 
   if (errors.length) throw new ValidationError("Invalid import invoices", errors);
+};
+
+/** True when any container item refers to the item master by `item_id`. */
+const hasContainerItemIds = (containers) =>
+  Array.isArray(containers) &&
+  containers.some(({ item_list }) => item_list?.some(({ item_id }) => item_id));
+
+/**
+ * A container item's optional `item_id` must exist in the item master named by
+ * its `source`. Items already saved on this record stay valid even if the
+ * master item was deleted later.
+ *
+ * @throws {ValidationError}
+ */
+const assertContainerItemsExist = async (containers, savedContainers) => {
+  const savedKeys = new Set(
+    (Array.isArray(savedContainers) ? savedContainers : []).flatMap((saved) =>
+      (saved?.item_list ?? []).map((item) => keyOf(item.source, item.item_id)),
+    ),
+  );
+  const toCheck = containers.flatMap(({ item_list = [] }, index) =>
+    item_list.flatMap(({ item_id: itemId, source: itemSource }, itemIndex) =>
+      itemId && !savedKeys.has(keyOf(itemSource, itemId))
+        ? [
+            {
+              itemId,
+              itemSource,
+              path: `container_details[${index}].item_list[${itemIndex}]`,
+            },
+          ]
+        : [],
+    ),
+  );
+  if (!toCheck.length) return;
+
+  const found = await getItemDescriptionMap(toCheck);
+  const errors = toCheck
+    .filter(({ itemId, itemSource }) => !found.has(keyOf(itemSource, itemId)))
+    .map(({ itemSource, path }) => ({
+      field: `${path}.item_id`,
+      message: `${path}.item_id does not exist in the ${itemSource} item master`,
+    }));
+  if (errors.length) throw new ValidationError("Invalid import details", errors);
 };
 
 /** Writable po_import_item_sub_item columns, all NOT NULL. */
@@ -1244,6 +1356,9 @@ const insertImportDetails = async (req, res) => {
         .json({ success: false, message: "Document insert not allow in the domestic PO" });
     }
     if (invoices?.length) assertInvoicesMatchPO(invoices, purchaseOrder.items);
+    if (hasContainerItemIds(data.container_details)) {
+      await assertContainerItemsExist(data.container_details);
+    }
 
     const importDetail = await prisma.po_import_detail.create({
       data: {
@@ -1342,12 +1457,14 @@ const updateImportDetails = async (req, res) => {
     if (!Object.keys(data).length && !invoices) {
       throw new ValidationError("No fields to update");
     }
+    const checkContainerItems = hasContainerItemIds(data.container_details);
 
     const [existing, boeOwner] = await Promise.all([
       prisma.po_import_detail.findUnique({
         where: { id: importDetailId },
         select: {
           id: true,
+          ...(checkContainerItems && { container_details: true }),
           ...(invoices && {
             purchase_order_id: true,
             po_invoices: {
@@ -1386,6 +1503,13 @@ const updateImportDetails = async (req, res) => {
     }
     if (boeOwner && boeOwner.id !== existing.id) {
       return sendDuplicateBoe(res, data.boe_no);
+    }
+
+    if (checkContainerItems) {
+      await assertContainerItemsExist(
+        data.container_details,
+        existing.container_details,
+      );
     }
 
     let invoiceWrites;
