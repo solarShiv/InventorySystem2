@@ -838,6 +838,9 @@ const IMPORT_DETAIL_FIELD_PARSERS = Object.freeze({
   gst_amount: parseAmount,
   sws_amount: parseAmount,
   e_way_bill: parseText,
+  hss_invoice_no: parseText, // HSS third party (single)
+  hss_invoice_date: parseDate, // HSS third party (single)
+  hss_invoice_amount: parseAmount, // HSS third party (single)
   container_details: parseContainerDetails,
 });
 
@@ -1256,6 +1259,117 @@ const toInvoiceCreate = (invoice, subItems, { poId, userId }) => ({
   }),
 });
 
+/* ------------------------- HSS invoices (multi) -------------------------- */
+
+/** Writable hss_multi_info columns, all NOT NULL. */
+const HSS_MULTI_FIELD_PARSERS = Object.freeze({
+  invoice_no: parseText,
+  invoice_doc: parseText,
+  date: parseDate,
+  amount: parseAmount,
+});
+
+/** Length of the invoice_no and invoice_doc columns (VARCHAR(191)). */
+const MAX_HSS_TEXT = 191;
+
+/**
+ * Parses the optional `hss_multis` array (or its JSON string): the invoices of
+ * an HSS purchase through several parties. An entry with an `id` refers to a
+ * saved invoice; one without is new.
+ *
+ * @param {unknown} value
+ * @returns {{ id: string | null, data: Record<string, unknown> }[] | undefined}
+ *          undefined when `hss_multis` was not sent
+ * @throws {ValidationError}
+ */
+const parseHssMultis = (value) => {
+  if (value === undefined) return undefined;
+
+  let list = value;
+  if (typeof list === "string") {
+    try {
+      list = JSON.parse(list);
+    } catch {
+      // Reported by the array check below.
+    }
+  }
+  if (!Array.isArray(list)) {
+    const message = "hss_multis must be an array";
+    throw new ValidationError(message, [{ field: "hss_multis", message }]);
+  }
+
+  const errors = [];
+  const fail = (field, message) => errors.push({ field, message });
+  const seenIds = new Set();
+
+  const parsed = list.map((entry, index) => {
+    const path = `hss_multis[${index}]`;
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+      fail(path, `${path} must be an object`);
+      return null;
+    }
+
+    const id = clean(entry.id);
+    if (!id && entry.id !== undefined && !isBlank(entry.id)) {
+      fail(`${path}.id`, `${path}.id must be a string`);
+    }
+    if (id && seenIds.has(id)) {
+      fail(`${path}.id`, `${path}.id is sent more than once`);
+    }
+    seenIds.add(id);
+
+    const data = {};
+    for (const [field, parse] of Object.entries(HSS_MULTI_FIELD_PARSERS)) {
+      const fieldPath = `${path}.${field}`;
+      if (id && entry[field] === undefined) continue;
+      try {
+        data[field] = parse(entry[field] ?? null, fieldPath);
+      } catch (error) {
+        if (!(error instanceof ValidationError)) throw error;
+        fail(fieldPath, error.message);
+        continue;
+      }
+      if (data[field] === null) {
+        fail(fieldPath, `${fieldPath} is required`);
+      } else if (parse === parseText && data[field].length > MAX_HSS_TEXT) {
+        fail(
+          fieldPath,
+          `${fieldPath} cannot be longer than ${MAX_HSS_TEXT} characters`,
+        );
+      }
+    }
+    return { id, data };
+  });
+
+  if (errors.length) throw new ValidationError("Invalid HSS invoices", errors);
+  return parsed;
+};
+
+/**
+ * Every `id` sent must be a saved HSS invoice of this import details record.
+ *
+ * @throws {ValidationError}
+ */
+const assertHssMultisMatch = (hssMultis, savedHssMultis) => {
+  const savedIds = new Set(savedHssMultis.map(({ id }) => id));
+  const errors = hssMultis.flatMap(({ id }, index) =>
+    id && !savedIds.has(id)
+      ? [
+          {
+            field: `hss_multis[${index}].id`,
+            message: `hss_multis[${index}].id is not an HSS invoice of this import details record`,
+          },
+        ]
+      : [],
+  );
+  if (errors.length) throw new ValidationError("Invalid HSS invoices", errors);
+};
+
+/** HSS invoices returned with an import details record, oldest first. */
+const HSS_MULTIS_INCLUDE = Object.freeze({
+  orderBy: [{ date: "asc" }, { id: "asc" }],
+});
+
 /* ------------------------------- handler --------------------------------- */
 
 /** True when Prisma rejected a write on a unique constraint (e.g. boe_no). */
@@ -1292,6 +1406,8 @@ const sendDuplicateBoe = (res, boeNo) =>
  * needs item_id, source and quantity. An invoice may carry `sub_items`, the
  * parts its item arrives in; each needs sub_item (name), unit and
  * upload_quantity.
+ * `hss_multis` (optional) is an array of HSS invoices; each needs invoice_no,
+ * invoice_doc, date and amount.
  *
  * Responses: 201 created · 400 invalid input · 401 no user ·
  *            404 purchase order not found · 409 duplicate boe_no ·
@@ -1328,6 +1444,10 @@ const insertImportDetails = async (req, res) => {
     }
     const subItems = parseImportSubItems(body.po_invoices);
     const hasSubItems = subItems.some((list) => list?.length);
+    const hssMultis = parseHssMultis(body.hss_multis);
+    if (hssMultis?.some(({ id }) => id)) {
+      throw new ValidationError("New HSS invoices cannot have an id");
+    }
 
     const duplicate = await prisma.po_import_detail.findUnique({
       where: { boe_no: data.boe_no },
@@ -1375,11 +1495,15 @@ const insertImportDetails = async (req, res) => {
             ),
           },
         }),
+        ...(hssMultis?.length && {
+          hss_multis: { create: hssMultis.map(({ data: hss }) => hss) },
+        }),
       },
       include: {
         po_invoices: hasSubItems
           ? IMPORT_INVOICES_WITH_SUB_ITEMS
           : IMPORT_INVOICES_INCLUDE,
+        hss_multis: HSS_MULTIS_INCLUDE,
       },
     });
 
@@ -1422,7 +1546,8 @@ const insertImportDetails = async (req, res) => {
  * with an `id` are updated, entries without one are added, and saved invoices
  * missing from the list are deleted with their sub items. Leave it out to keep
  * them unchanged. `sub_items` of an invoice works the same way. Invoices and
- * sub items with received goods cannot be deleted.
+ * sub items with received goods cannot be deleted. `hss_multis` is also a full
+ * list: `[]` deletes all HSS invoices, leaving it out keeps them unchanged.
  *
  * Responses: 200 updated · 400 invalid input · 401 no user ·
  *            404 import details not found · 409 duplicate boe_no or sub item,
@@ -1454,7 +1579,8 @@ const updateImportDetails = async (req, res) => {
     const data = buildImportDetailData(body);
     const invoices = parseImportInvoices(body.po_invoices);
     const subItems = invoices && parseImportSubItems(body.po_invoices);
-    if (!Object.keys(data).length && !invoices) {
+    const hssMultis = parseHssMultis(body.hss_multis);
+    if (!Object.keys(data).length && !invoices && !hssMultis) {
       throw new ValidationError("No fields to update");
     }
     const checkContainerItems = hasContainerItemIds(data.container_details);
@@ -1465,6 +1591,7 @@ const updateImportDetails = async (req, res) => {
         select: {
           id: true,
           ...(checkContainerItems && { container_details: true }),
+          ...(hssMultis && { hss_multis: { select: { id: true } } }),
           ...(invoices && {
             purchase_order_id: true,
             po_invoices: {
@@ -1510,6 +1637,25 @@ const updateImportDetails = async (req, res) => {
         data.container_details,
         existing.container_details,
       );
+    }
+
+    let hssWrites;
+    if (hssMultis) {
+      assertHssMultisMatch(hssMultis, existing.hss_multis);
+      const keptHssIds = new Set(hssMultis.map(({ id }) => id));
+      hssWrites = {
+        deleteMany: {
+          id: {
+            in: existing.hss_multis
+              .map(({ id }) => id)
+              .filter((id) => !keptHssIds.has(id)),
+          },
+        },
+        update: hssMultis
+          .filter(({ id }) => id)
+          .map(({ id, data: hss }) => ({ where: { id }, data: hss })),
+        create: hssMultis.filter(({ id }) => !id).map(({ data: hss }) => hss),
+      };
     }
 
     let invoiceWrites;
@@ -1606,8 +1752,12 @@ const updateImportDetails = async (req, res) => {
             ...data,
             updated_by: userId,
             ...(invoiceWrites && { po_invoices: invoiceWrites }),
+            ...(hssWrites && { hss_multis: hssWrites }),
           },
-          include: { po_invoices: IMPORT_INVOICES_WITH_SUB_ITEMS },
+          include: {
+            po_invoices: IMPORT_INVOICES_WITH_SUB_ITEMS,
+            hss_multis: HSS_MULTIS_INCLUDE,
+          },
         });
       },
       { timeout: 15000 },
@@ -1653,7 +1803,8 @@ const updateImportDetails = async (req, res) => {
  *
  * Params: `poId`.
  * Each record includes its `po_invoices`, each with its `sub_items` (empty when
- * it has none), and the creator's and last updater's id and name.
+ * it has none), its `hss_multis`, and the creator's and last updater's id and
+ * name.
  *
  * Responses: 200 list (empty when none saved yet) · 400 missing poId ·
  *            404 purchase order not found · 500 server error
@@ -1680,6 +1831,7 @@ const getImportDetailsByPO = async (req, res) => {
             po_import_created_by: userSummary,
             po_import_updated_by: userSummary,
             po_invoices: IMPORT_INVOICES_WITH_SUB_ITEMS,
+            hss_multis: HSS_MULTIS_INCLUDE,
           },
         },
       },
