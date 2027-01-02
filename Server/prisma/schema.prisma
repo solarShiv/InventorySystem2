@@ -121,6 +121,7 @@ model User {
   role                                       Role?                             @relation(fields: [roleId], references: [id])
   userItemStock                              UserItemStock[]
   Vendor                                     Vendor[]
+  vendorLoginsCreated                        vendor_login[]
   invoiceCreated                             VendorInvoices[]                  @relation("invoice_CreatedBy")
   invoiceUpdated                             VendorInvoices[]                  @relation("invoice_UpdatedBy")
   prePO_Created                              PrePo[]                           @relation("PrePO_CreatedByUser")
@@ -786,8 +787,28 @@ model Vendor {
   user                 User                       @relation(fields: [createdBy], references: [id])
   vendorInvoices       VendorInvoices[]
   prePos               PrePo[]
+  vendorLogin          vendor_login?
 
   @@index([createdBy], map: "Vendor_createdBy_fkey")
+}
+
+/// Login of a vendor. The login email and the active flag are Vendor.email and
+/// Vendor.isActive; they are not stored here.
+model vendor_login {
+  id                 String    @id @default(uuid())
+  vendor_id          String    @unique
+  password           String? // bcrypt hash, null until the vendor sets it
+  refresh_token      String? // hash, not the token itself
+  reset_token        String?   @unique // hash, not the token itself
+  reset_token_expiry DateTime?
+  failed_attempts    Int       @default(0)
+  locked_until       DateTime?
+  last_login_at      DateTime?
+  created_by         String
+  created_at         DateTime  @default(now())
+  updated_at         DateTime  @updatedAt
+  vendor             Vendor    @relation(fields: [vendor_id], references: [id])
+  created_by_user    User      @relation(fields: [created_by], references: [id])
 }
 
 model BankDetail {
